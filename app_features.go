@@ -129,16 +129,31 @@ func (a *AppState) saveExternalPlayer() {
 	}
 }
 
+func (a *AppState) setPlayerNotice(msg string, autoDismiss time.Duration) {
+	a.downloadMsgSeq++
+	seq := a.downloadMsgSeq
+	a.downloadMsg.Set(msg)
+	if autoDismiss > 0 && msg != "" {
+		time.AfterFunc(autoDismiss, func() {
+			a.cx.Post(func() {
+				if a.downloadMsgSeq == seq {
+					a.downloadMsg.Set("")
+				}
+			})
+		})
+	}
+}
+
 func (a *AppState) openInExternalPlayer() {
 	det := a.detail.GetUntracked()
 	if det == nil {
-		a.downloadMsg.Set("当前没有可播放的影片")
+		a.setPlayerNotice("当前没有可播放的影片", 3*time.Second)
 		return
 	}
 	li := a.activeLineIdx.GetUntracked()
 	ei := a.activeEpIdx.GetUntracked()
 	if li < 0 || li >= len(det.Sources) || ei < 0 || ei >= len(det.Sources[li].Episodes) {
-		a.downloadMsg.Set("请先选择剧集")
+		a.setPlayerNotice("请先选择剧集", 3*time.Second)
 		return
 	}
 	ep := det.Sources[li].Episodes[ei]
@@ -149,26 +164,26 @@ func (a *AppState) openInExternalPlayer() {
 	a.player.Paused.Set(true)
 	cmd := strings.TrimSpace(a.externalPlayer.GetUntracked())
 	if err := player.LaunchExternalPlayer(cmd, streamURL); err != nil {
-		a.downloadMsg.Set("启动外部播放器失败: " + err.Error())
+		a.setPlayerNotice("启动外部播放器失败: "+err.Error(), 4*time.Second)
 		return
 	}
-	a.downloadMsg.Set("已调用外部播放器打开: " + ep.Name)
+	a.setPlayerNotice("已调用外部播放器打开: "+ep.Name, 3*time.Second)
 }
 
 func (a *AppState) downloadAllEpisodes() {
 	det := a.detail.GetUntracked()
 	if det == nil {
-		a.downloadMsg.Set("当前没有可下载的影片")
+		a.setPlayerNotice("当前没有可下载的影片", 3*time.Second)
 		return
 	}
 	li := a.activeLineIdx.GetUntracked()
 	if li < 0 || li >= len(det.Sources) || len(det.Sources[li].Episodes) == 0 {
-		a.downloadMsg.Set("当前线路没有可下载的剧集")
+		a.setPlayerNotice("当前线路没有可下载的剧集", 3*time.Second)
 		return
 	}
 	eps := det.Sources[li].Episodes
 	cfg := a.aria2Config()
-	a.downloadMsg.Set(fmt.Sprintf("正在批量推送 %d 集至 Aria2...", len(eps)))
+	a.setPlayerNotice(fmt.Sprintf("正在批量推送 %d 集至 Aria2...", len(eps)), 0)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -185,10 +200,10 @@ func (a *AppState) downloadAllEpisodes() {
 		}
 		a.cx.Post(func() {
 			if okCount == 0 && lastErr != nil {
-				a.downloadMsg.Set("批量推送失败: " + lastErr.Error())
+				a.setPlayerNotice("批量推送失败: "+lastErr.Error(), 4*time.Second)
 				return
 			}
-			a.downloadMsg.Set(fmt.Sprintf("批量推送完成：成功 %d / %d 集", okCount, len(eps)))
+			a.setPlayerNotice(fmt.Sprintf("批量推送完成：成功 %d / %d 集", okCount, len(eps)), 3*time.Second)
 		})
 	}()
 }

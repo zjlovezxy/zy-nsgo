@@ -77,6 +77,7 @@ type AppState struct {
 	playerSideTab     *core.Signal[string]
 	playerAlwaysOnTop *core.Signal[bool]
 	downloadMsg       *core.Signal[string]
+	downloadMsgSeq    uint64
 
 	// Settings form inputs
 	newSiteKey     *core.Signal[string]
@@ -866,19 +867,19 @@ func (a *AppState) testAria2Connection() {
 func (a *AppState) downloadCurrentEpisode() {
 	det := a.detail.GetUntracked()
 	if det == nil {
-		a.downloadMsg.Set("当前没有可下载的影片")
+		a.setPlayerNotice("当前没有可下载的影片", 3*time.Second)
 		return
 	}
 	li := a.activeLineIdx.GetUntracked()
 	ei := a.activeEpIdx.GetUntracked()
 	if li < 0 || li >= len(det.Sources) || ei < 0 || ei >= len(det.Sources[li].Episodes) {
-		a.downloadMsg.Set("请先选择要下载的剧集")
+		a.setPlayerNotice("请先选择要下载的剧集", 3*time.Second)
 		return
 	}
 	ep := det.Sources[li].Episodes[ei]
 	cfg := a.aria2Config()
 	filename := aria2.SanitizeFilename(det.Name, ep.Name, ep.URL)
-	a.downloadMsg.Set("正在推送至 Aria2...")
+	a.setPlayerNotice("正在推送至 Aria2...", 0)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -886,10 +887,10 @@ func (a *AppState) downloadCurrentEpisode() {
 		gid, err := a.aria2.AddURI(ctx, cfg, ep.URL, filename)
 		a.cx.Post(func() {
 			if err != nil {
-				a.downloadMsg.Set("下载推送失败: " + err.Error())
+				a.setPlayerNotice("下载推送失败: "+err.Error(), 4*time.Second)
 				return
 			}
-			a.downloadMsg.Set(fmt.Sprintf("已推送至 Aria2：%s (GID: %s)", filename, gid))
+			a.setPlayerNotice(fmt.Sprintf("已推送至 Aria2：%s (GID: %s)", filename, gid), 3*time.Second)
 		})
 	}()
 }
