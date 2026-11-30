@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"zy-nsgo/internal/aria2"
 	"zy-nsgo/internal/cms"
 	"zy-nsgo/internal/player"
 	"zy-nsgo/internal/proxy"
@@ -21,6 +22,7 @@ const (
 	tabSearch    = "search"
 	tabFavorites = "favorites"
 	tabHistory   = "history"
+	tabDownloads = "downloads"
 	tabSettings  = "settings"
 )
 
@@ -32,6 +34,7 @@ type AppState struct {
 	playerCx      *core.Scope
 	playerMounted *core.Signal[bool]
 	cms           *cms.Client
+	aria2         *aria2.Client
 	store         *store.Store
 	proxy         *proxy.Server
 	player        *player.Controller
@@ -58,25 +61,48 @@ type AppState struct {
 	searching          *core.Signal[bool]
 	searchResults      *core.Signal[[]cms.SearchResult]
 	searchSelectedKeys *core.Signal[map[string]bool]
+	searchGroupFilter  *core.Signal[string]
+	searchGroupByName  *core.Signal[bool]
 
 	favorites *core.Signal[[]store.FavoriteRecord]
 	history   *core.Signal[[]store.HistoryRecord]
 
-	detail          *core.Signal[*cms.VodDetail]
-	detailSite      *core.Signal[cms.Site]
-	detailLoading   *core.Signal[bool]
-	isFav           *core.Signal[bool]
-	activeLineIdx   *core.Signal[int]
-	activeEpIdx     *core.Signal[int]
-	playerPanelOpen *core.Signal[bool]
-	playerSideTab   *core.Signal[string]
+	detail            *core.Signal[*cms.VodDetail]
+	detailSite        *core.Signal[cms.Site]
+	detailLoading     *core.Signal[bool]
+	isFav             *core.Signal[bool]
+	activeLineIdx     *core.Signal[int]
+	activeEpIdx       *core.Signal[int]
+	playerPanelOpen   *core.Signal[bool]
+	playerSideTab     *core.Signal[string]
+	playerAlwaysOnTop *core.Signal[bool]
+	downloadMsg       *core.Signal[string]
 
 	// Settings form inputs
-	newSiteKey  *core.Signal[string]
-	newSiteName *core.Signal[string]
-	newSiteAPI  *core.Signal[string]
-	importJSON  *core.Signal[string]
-	settingsMsg *core.Signal[string]
+	newSiteKey     *core.Signal[string]
+	newSiteName    *core.Signal[string]
+	newSiteGroup   *core.Signal[string]
+	newSiteAPI     *core.Signal[string]
+	importJSON     *core.Signal[string]
+	settingsMsg    *core.Signal[string]
+	subURL         *core.Signal[string]
+	subMsg         *core.Signal[string]
+	backupJSON     *core.Signal[string]
+	backupMsg      *core.Signal[string]
+	externalPlayer *core.Signal[string]
+
+	// Aria2 settings & tasks
+	aria2RPCURL     *core.Signal[string]
+	aria2Secret     *core.Signal[string]
+	aria2Dir        *core.Signal[string]
+	aria2Msg        *core.Signal[string]
+	downloadTasks   *core.Signal[[]aria2.Task]
+	downloadsErr    *core.Signal[string]
+	downloadsBusy   *core.Signal[bool]
+
+	// Source health monitoring
+	siteChecking *core.Signal[bool]
+	siteHealth   *core.Signal[map[string]cms.SiteCheckResult]
 }
 
 func newAppState(appScope, cx *core.Scope, client *cms.Client, st *store.Store, px *proxy.Server) *AppState {
@@ -90,10 +116,20 @@ func newAppState(appScope, cx *core.Scope, client *cms.Client, st *store.Store, 
 	}
 	applyAppearance(cx, appearance)
 
+	aria2RPCURL := aria2.DefaultRPCURL
+	if v, err := st.GetSetting("aria2_rpc_url"); err == nil && strings.TrimSpace(v) != "" {
+		aria2RPCURL = v
+	}
+	aria2Secret, _ := st.GetSetting("aria2_secret")
+	aria2Dir, _ := st.GetSetting("aria2_dir")
+	subURL, _ := st.GetSetting("sub_url")
+	externalPlayer, _ := st.GetSetting("external_player")
+
 	a := &AppState{
 		appScope:           appScope,
 		cx:                 cx,
 		cms:                client,
+		aria2:              aria2.NewClient(),
 		store:              st,
 		proxy:              px,
 		player:             player.NewController(cx, st, px),
@@ -117,6 +153,8 @@ func newAppState(appScope, cx *core.Scope, client *cms.Client, st *store.Store, 
 		searching:          core.NewSignal(cx, false),
 		searchResults:      core.NewSignalFunc[[]cms.SearchResult](cx, nil, nil),
 		searchSelectedKeys: core.NewSignalFunc[map[string]bool](cx, map[string]bool{}, nil),
+		searchGroupFilter:  core.NewSignal(cx, ""),
+		searchGroupByName:  core.NewSignal(cx, true),
 		favorites:          core.NewSignalFunc[[]store.FavoriteRecord](cx, nil, nil),
 		history:            core.NewSignalFunc[[]store.HistoryRecord](cx, nil, nil),
 		detail:             core.NewSignalFunc[*cms.VodDetail](cx, nil, nil),
@@ -127,11 +165,28 @@ func newAppState(appScope, cx *core.Scope, client *cms.Client, st *store.Store, 
 		activeEpIdx:        core.NewSignal(cx, 0),
 		playerPanelOpen:    core.NewSignal(cx, true),
 		playerSideTab:      core.NewSignal(cx, "episodes"),
+		playerAlwaysOnTop:  core.NewSignal(cx, false),
+		downloadMsg:        core.NewSignal(cx, ""),
 		newSiteKey:         core.NewSignal(cx, ""),
 		newSiteName:        core.NewSignal(cx, ""),
+		newSiteGroup:       core.NewSignal(cx, ""),
 		newSiteAPI:         core.NewSignal(cx, ""),
 		importJSON:         core.NewSignal(cx, ""),
 		settingsMsg:        core.NewSignal(cx, ""),
+		subURL:             core.NewSignal(cx, subURL),
+		subMsg:             core.NewSignal(cx, ""),
+		backupJSON:         core.NewSignal(cx, ""),
+		backupMsg:          core.NewSignal(cx, ""),
+		externalPlayer:     core.NewSignal(cx, externalPlayer),
+		aria2RPCURL:        core.NewSignal(cx, aria2RPCURL),
+		aria2Secret:        core.NewSignal(cx, aria2Secret),
+		aria2Dir:           core.NewSignal(cx, aria2Dir),
+		aria2Msg:           core.NewSignal(cx, ""),
+		downloadTasks:      core.NewSignalFunc[[]aria2.Task](cx, nil, nil),
+		downloadsErr:       core.NewSignal(cx, ""),
+		downloadsBusy:      core.NewSignal(cx, false),
+		siteChecking:       core.NewSignal(cx, false),
+		siteHealth:         core.NewSignalFunc[map[string]cms.SiteCheckResult](cx, map[string]cms.SiteCheckResult{}, nil),
 	}
 
 	a.player.OnEpisodeEnd = func() {
@@ -172,6 +227,8 @@ func (a *AppState) switchTab(t string) {
 		a.reloadFavorites()
 	case tabHistory:
 		a.reloadHistory()
+	case tabDownloads:
+		a.refreshDownloadTasks()
 	}
 }
 
@@ -681,6 +738,7 @@ func (a *AppState) togglePlayerPanel() {
 func (a *AppState) addSite() {
 	key := strings.TrimSpace(a.newSiteKey.GetUntracked())
 	name := strings.TrimSpace(a.newSiteName.GetUntracked())
+	group := strings.TrimSpace(a.newSiteGroup.GetUntracked())
 	api := strings.TrimSpace(a.newSiteAPI.GetUntracked())
 	if api == "" {
 		a.settingsMsg.Set("请填写 CMS API 地址")
@@ -695,6 +753,7 @@ func (a *AppState) addSite() {
 	if err := a.store.UpsertSite(cms.Site{
 		Key:    key,
 		Name:   name,
+		Group:  group,
 		API:    api,
 		Active: true,
 	}, len(a.sites.GetUntracked())); err != nil {
@@ -703,6 +762,7 @@ func (a *AppState) addSite() {
 	}
 	a.newSiteKey.Set("")
 	a.newSiteName.Set("")
+	a.newSiteGroup.Set("")
 	a.newSiteAPI.Set("")
 	a.settingsMsg.Set("已添加站点: " + name)
 	a.reloadSites()
@@ -765,3 +825,193 @@ func (a *AppState) importSitesFromInput() {
 		}
 	}
 }
+
+func (a *AppState) aria2Config() aria2.Config {
+	return aria2.Config{
+		RPCURL: strings.TrimSpace(a.aria2RPCURL.GetUntracked()),
+		Secret: strings.TrimSpace(a.aria2Secret.GetUntracked()),
+		Dir:    strings.TrimSpace(a.aria2Dir.GetUntracked()),
+	}
+}
+
+func (a *AppState) saveAria2Settings() {
+	cfg := a.aria2Config()
+	if cfg.RPCURL == "" {
+		cfg.RPCURL = aria2.DefaultRPCURL
+		a.aria2RPCURL.Set(cfg.RPCURL)
+	}
+	_ = a.store.SetSetting("aria2_rpc_url", cfg.RPCURL)
+	_ = a.store.SetSetting("aria2_secret", cfg.Secret)
+	_ = a.store.SetSetting("aria2_dir", cfg.Dir)
+	a.aria2Msg.Set("Aria2 配置已保存")
+}
+
+func (a *AppState) testAria2Connection() {
+	cfg := a.aria2Config()
+	a.aria2Msg.Set("正在测试 Aria2 连接...")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		ver, err := a.aria2.GetVersion(ctx, cfg)
+		a.cx.Post(func() {
+			if err != nil {
+				a.aria2Msg.Set("连接失败: " + err.Error())
+				return
+			}
+			a.aria2Msg.Set("连接成功，Aria2 版本: " + ver)
+		})
+	}()
+}
+
+func (a *AppState) downloadCurrentEpisode() {
+	det := a.detail.GetUntracked()
+	if det == nil {
+		a.downloadMsg.Set("当前没有可下载的影片")
+		return
+	}
+	li := a.activeLineIdx.GetUntracked()
+	ei := a.activeEpIdx.GetUntracked()
+	if li < 0 || li >= len(det.Sources) || ei < 0 || ei >= len(det.Sources[li].Episodes) {
+		a.downloadMsg.Set("请先选择要下载的剧集")
+		return
+	}
+	ep := det.Sources[li].Episodes[ei]
+	cfg := a.aria2Config()
+	filename := aria2.SanitizeFilename(det.Name, ep.Name, ep.URL)
+	a.downloadMsg.Set("正在推送至 Aria2...")
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		gid, err := a.aria2.AddURI(ctx, cfg, ep.URL, filename)
+		a.cx.Post(func() {
+			if err != nil {
+				a.downloadMsg.Set("下载推送失败: " + err.Error())
+				return
+			}
+			a.downloadMsg.Set(fmt.Sprintf("已推送至 Aria2：%s (GID: %s)", filename, gid))
+		})
+	}()
+}
+
+func (a *AppState) checkAllSites() {
+	if a.siteChecking.GetUntracked() {
+		return
+	}
+	sites := a.sites.GetUntracked()
+	if len(sites) == 0 {
+		a.settingsMsg.Set("没有可监测的片源")
+		return
+	}
+
+	a.siteChecking.Set(true)
+	initial := make(map[string]cms.SiteCheckResult, len(sites))
+	for _, s := range sites {
+		initial[s.Key] = cms.SiteCheckResult{Key: s.Key, Status: cms.HealthChecking}
+	}
+	a.siteHealth.Set(initial)
+	a.settingsMsg.Set(fmt.Sprintf("正在监测 %d 个片源...", len(sites)))
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		results := a.cms.CheckSites(ctx, sites, 6, 8*time.Second, func(res cms.SiteCheckResult) {
+			a.cx.Post(func() {
+				cur := a.siteHealth.GetUntracked()
+				next := make(map[string]cms.SiteCheckResult, len(cur)+1)
+				for k, v := range cur {
+					next[k] = v
+				}
+				next[res.Key] = res
+				a.siteHealth.Set(next)
+			})
+		})
+
+		okCount, failCount := 0, 0
+		for _, r := range results {
+			if r.Status == cms.HealthOK {
+				okCount++
+			} else {
+				failCount++
+			}
+		}
+		a.cx.Post(func() {
+			a.siteChecking.Set(false)
+			a.settingsMsg.Set(fmt.Sprintf("监测完成：可用 %d 个，失败 %d 个", okCount, failCount))
+		})
+	}()
+}
+
+func (a *AppState) checkSingleSite(site cms.Site) {
+	cur := a.siteHealth.GetUntracked()
+	next := make(map[string]cms.SiteCheckResult, len(cur)+1)
+	for k, v := range cur {
+		next[k] = v
+	}
+	next[site.Key] = cms.SiteCheckResult{Key: site.Key, Status: cms.HealthChecking}
+	a.siteHealth.Set(next)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		res := a.cms.CheckSite(ctx, site)
+		a.cx.Post(func() {
+			cur := a.siteHealth.GetUntracked()
+			next := make(map[string]cms.SiteCheckResult, len(cur)+1)
+			for k, v := range cur {
+				next[k] = v
+			}
+			next[res.Key] = res
+			a.siteHealth.Set(next)
+		})
+	}()
+}
+
+func (a *AppState) failedActiveSiteCount() int {
+	health := a.siteHealth.Get()
+	count := 0
+	for _, s := range a.sites.Get() {
+		if s.Active && health[s.Key].Status == cms.HealthFailed {
+			count++
+		}
+	}
+	return count
+}
+
+func (a *AppState) disableFailedSites() {
+	health := a.siteHealth.GetUntracked()
+	sites := a.sites.GetUntracked()
+	disabled := 0
+	selectedDisabled := false
+	selectedKey := a.selectedSiteKey.GetUntracked()
+
+	for i, s := range sites {
+		if s.Active && health[s.Key].Status == cms.HealthFailed {
+			s.Active = false
+			if err := a.store.UpsertSite(s, i); err == nil {
+				disabled++
+				if s.Key == selectedKey {
+					selectedDisabled = true
+				}
+			}
+		}
+	}
+	if disabled == 0 {
+		a.settingsMsg.Set("没有需要关闭的失败源")
+		return
+	}
+	a.reloadSites()
+	a.settingsMsg.Set(fmt.Sprintf("已一键关闭 %d 个失败源", disabled))
+	if selectedDisabled {
+		a.selectedSiteKey.Set("")
+		a.categories.Set(nil)
+		a.videos.Set(nil)
+		for _, s := range a.sites.GetUntracked() {
+			if s.Active {
+				a.selectSite(s.Key)
+				break
+			}
+		}
+	}
+}
+

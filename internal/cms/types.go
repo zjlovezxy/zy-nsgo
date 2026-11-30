@@ -5,6 +5,7 @@ type Site struct {
 	Key    string `json:"key"`
 	Name   string `json:"name"`
 	API    string `json:"api"`
+	Group  string `json:"group,omitempty"`
 	Active bool   `json:"active"`
 }
 

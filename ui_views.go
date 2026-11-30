@@ -81,6 +81,7 @@ func RootView(cx *core.Scope, app *AppState) core.Node {
 					{
 						Title: "系统",
 						Items: []ui.SidebarItem{
+							{ID: tabDownloads, Text: "下载管理", Icon: lucide.Download},
 							{ID: tabSettings, Text: "源与设置", Icon: lucide.Settings},
 						},
 					},
@@ -187,6 +188,7 @@ func RootView(cx *core.Scope, app *AppState) core.Node {
 			keepAlivePane(func() bool { return !app.detailOpen.Get() && app.tab.Get() == tabSearch }, searchView(cx, app)),
 			keepAlivePane(func() bool { return !app.detailOpen.Get() && app.tab.Get() == tabFavorites }, favoritesView(cx, app)),
 			keepAlivePane(func() bool { return !app.detailOpen.Get() && app.tab.Get() == tabHistory }, historyView(cx, app)),
+			keepAlivePane(func() bool { return !app.detailOpen.Get() && app.tab.Get() == tabDownloads }, downloadsView(cx, app)),
 			keepAlivePane(func() bool { return !app.detailOpen.Get() && app.tab.Get() == tabSettings }, settingsView(cx, app)),
 			core.Show{
 				When: app.detailOpen.Get,
@@ -902,6 +904,44 @@ func searchView(cx *core.Scope, app *AppState) core.Node {
 					},
 				},
 			},
+			// Source group filter & display mode
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
+				Children: []core.Node{
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						groups := app.siteGroups()
+						if len(groups) == 0 {
+							return core.View{Style: core.Style{FlexGrow: 1}}
+						}
+						activeGrp := app.searchGroupFilter.Get()
+						pills := []core.Node{
+							ui.Text("分组", 12, ui.Semibold, colors.Muted),
+							filterPill(cx, "全部分组", activeGrp == "", true, func() { app.selectSearchGroup("") }),
+						}
+						for _, g := range groups {
+							grp := g
+							pills = append(pills, filterPill(cx, grp, activeGrp == grp, true, func() {
+								app.selectSearchGroup(grp)
+							}))
+						}
+						return core.View{
+							Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 6, FlexGrow: 1, FlexShrink: 1},
+							Children: pills,
+						}
+					}),
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: 0},
+						Children: []core.Node{
+							ui.Text("按片名分组", 12, ui.Medium, colors.Muted),
+							ui.Switch{
+								Checked:  app.searchGroupByName.Get,
+								OnChange: func(v bool) { app.searchGroupByName.Set(v) },
+								Label:    "按片名分组",
+							},
+						},
+					},
+				},
+			},
 			// Source filter pills
 			core.View{
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
@@ -920,7 +960,10 @@ func searchView(cx *core.Scope, app *AppState) core.Node {
 								sites := app.sites.Get()
 								selected := app.searchSelectedKeys.Get()
 								nodes := []core.Node{
-									filterPill(cx, "全部启用源", len(selected) == 0, true, app.selectSearchAllSites),
+									filterPill(cx, "全部启用源", len(selected) == 0, true, func() {
+										app.searchGroupFilter.Set("")
+										app.selectSearchAllSites()
+									}),
 								}
 								for _, st := range sites {
 									site := st
@@ -930,6 +973,7 @@ func searchView(cx *core.Scope, app *AppState) core.Node {
 										label = "✓ " + site.Name
 									}
 									nodes = append(nodes, filterPill(cx, label, isSelected, true, func() {
+										app.searchGroupFilter.Set("")
 										app.toggleSearchSite(site.Key)
 									}))
 								}
@@ -976,6 +1020,98 @@ func searchView(cx *core.Scope, app *AppState) core.Node {
 						"输入影片名称、演员或导演，即可在多个 CMS 片源中一键并发搜索并直接播放。",
 						nil,
 					)
+				}
+				if app.searchGroupByName.Get() {
+					grouped := groupSearchResults(results)
+					if len(grouped) == 0 {
+						return emptyState(cx, lucide.Search, "未找到匹配影片", "尝试更换关键词或扩大搜索片源范围。", nil)
+					}
+					cards := make([]core.Node, 0, len(grouped))
+					for _, g := range grouped {
+						grp := g
+						srcBtns := make([]core.Node, 0, len(grp.Sources))
+						for _, entry := range grp.Sources {
+							e := entry
+							label := e.Site.Name
+							if e.Item.Remarks != "" {
+								label += " · " + e.Item.Remarks
+							}
+							srcBtns = append(srcBtns, ui.Button{
+								Text:    label,
+								Size:    ui.SizeSmall,
+								Variant: ui.ButtonOutline,
+								OnPress: func() {
+									app.openDetail(e.Site, e.Item.ID)
+								},
+							})
+						}
+						meta := strings.TrimSpace(strings.Join([]string{grp.Year, grp.Area}, " · "))
+						meta = strings.Trim(meta, " ·")
+						cards = append(cards, core.View{
+							Style: core.Style{
+								Direction:    core.Row,
+								AlignItems:   core.AlignCenter,
+								Padding:      core.All(12),
+								CornerRadius: 12,
+								BorderWidth:  1,
+								Gap:          14,
+							},
+							StyleFunc: func() core.Style {
+								return core.Style{Background: colors.Surface(), BorderColor: colors.Line()}
+							},
+							Children: []core.Node{
+								core.View{
+									Style: core.Style{
+										Width:          core.Pt(56),
+										Height:         core.Pt(78),
+										CornerRadius:   8,
+										AlignItems:     core.AlignCenter,
+										JustifyContent: core.JustifyCenter,
+										FlexShrink:     0,
+									},
+									StyleFunc: ui.Filled(colors.Inset),
+									Children: func() []core.Node {
+										if grp.Pic != "" {
+											return []core.Node{
+												core.Image{
+													Source:     core.Src(grp.Pic),
+													ResizeMode: core.Cover,
+													Style:      core.Style{Width: core.Pct(100), Height: core.Pct(100), CornerRadius: 8},
+												},
+											}
+										}
+										return []core.Node{ui.Icon(lucide.Film, 20, colors.Faint)}
+									}(),
+								},
+								core.View{
+									Style: core.Style{Gap: 6, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
+									Children: []core.Node{
+										core.View{
+											Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+											Children: []core.Node{
+												ui.Text(grp.Name, 14.5, ui.Semibold, colors.Text),
+												ui.Badge{Text: fmt.Sprintf("%d 个源", len(grp.Sources)), Variant: ui.BadgeAccent},
+											},
+										},
+										func() core.Node {
+											if meta == "" {
+												return core.Group(nil)
+											}
+											return ui.Text(meta, 12, ui.Regular, colors.Muted)
+										}(),
+										core.View{
+											Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6},
+											Children: srcBtns,
+										},
+									},
+								},
+							},
+						})
+					}
+					return core.View{
+						Style:    core.Style{Gap: 10},
+						Children: cards,
+					}
 				}
 				sections := make([]core.Node, 0, len(results))
 				for _, r := range results {
@@ -1354,13 +1490,119 @@ func settingsView(cx *core.Scope, app *AppState) core.Node {
 						},
 					},
 				},
+				// External player row
+				core.View{
+					Style: core.Style{
+						Direction:      core.Row,
+						AlignItems:     core.AlignCenter,
+						JustifyContent: core.JustifySpaceBetween,
+						Gap:            12,
+						Padding:        core.Symmetric(10, 12),
+						CornerRadius:   9,
+					},
+					StyleFunc: ui.Filled(colors.Inset),
+					Children: []core.Node{
+						core.View{
+							Style: core.Style{Gap: 2, FlexGrow: 1, FlexShrink: 1},
+							Children: []core.Node{
+								ui.Text("外部播放器", 13.5, ui.Medium, colors.Text),
+								ui.Text("填写应用名或命令（如 IINA、mpv、vlc），留空使用系统默认", 12, ui.Regular, colors.Muted),
+							},
+						},
+						ui.Input{
+							Value:       app.externalPlayer.Get,
+							OnChange:    func(s string) { app.externalPlayer.Set(s) },
+							OnSubmit:    func(string) { app.saveExternalPlayer() },
+							Placeholder: "IINA / mpv / vlc",
+							Style:       core.Style{Width: core.Pt(180)},
+						},
+						ui.Button{
+							Text:    "保存",
+							Size:    ui.SizeSmall,
+							Variant: ui.ButtonSecondary,
+							OnPress: app.saveExternalPlayer,
+						},
+					},
+				},
+			),
+
+			// Aria2 download settings
+			sectionCard(
+				lucide.Download,
+				"Aria2 下载配置",
+				"配置 Aria2 JSON-RPC 地址后，可在播放页一键推送当前剧集下载",
+				nil,
+				core.View{
+					Style: core.Style{Gap: 10},
+					Children: []core.Node{
+						ui.Input{
+							Value:       app.aria2RPCURL.Get,
+							OnChange:    func(s string) { app.aria2RPCURL.Set(s) },
+							OnSubmit:    func(string) { app.saveAria2Settings() },
+							Placeholder: "Aria2 RPC 地址（如：http://127.0.0.1:6800/jsonrpc）",
+							Style:       core.Style{Width: core.Pct(100), FontFamily: core.FontMonospace, FontSize: 12.5},
+						},
+						core.View{
+							Style: core.Style{Direction: core.Row, Gap: 10},
+							Children: []core.Node{
+								ui.Input{
+									Value:       app.aria2Secret.Get,
+									OnChange:    func(s string) { app.aria2Secret.Set(s) },
+									Placeholder: "RPC 密钥 Secret（可选）",
+									Style:       core.Style{Width: core.Pt(240)},
+								},
+								ui.Input{
+									Value:       app.aria2Dir.Get,
+									OnChange:    func(s string) { app.aria2Dir.Set(s) },
+									Placeholder: "默认保存目录（可选，留空使用 Aria2 默认目录）",
+									Style:       core.Style{FlexGrow: 1, FlexShrink: 1},
+								},
+							},
+						},
+						core.View{
+							Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: 8},
+							Children: []core.Node{
+								ui.Button{
+									Text:    "测试连接",
+									Icon:    lucide.Activity,
+									Variant: ui.ButtonOutline,
+									Size:    ui.SizeSmall,
+									OnPress: app.testAria2Connection,
+								},
+								ui.Button{
+									Text:    "保存配置",
+									Icon:    lucide.Check,
+									Size:    ui.SizeSmall,
+									OnPress: app.saveAria2Settings,
+								},
+							},
+						},
+						core.Show{
+							When: func() bool { return app.aria2Msg.Get() != "" },
+							Then: func(cx *core.Scope) core.Node {
+								return core.View{
+									Style: core.Style{
+										Padding:      core.Symmetric(7, 12),
+										CornerRadius: 8,
+									},
+									StyleFunc: func() core.Style {
+										return core.Style{Background: ui.TintsOf(cx).Accent()}
+									},
+									Children: []core.Node{
+										ui.Textf(app.aria2Msg.Get, 12.5, ui.Medium, colors.Accent),
+									},
+								}
+							},
+						},
+					},
+				},
 			),
 
 			// Add single site
 			sectionCard(
 				lucide.Plus,
 				"添加 CMS 片源",
-				"支持 T1 (XML) 与 T2 (JSON) 标准 Apple CMS 接口",
+				"支持 T1 (XML) 与 T2 (JSON) 标准 Apple CMS 接口，可按分组管理",
 				nil,
 				core.View{
 					Style: core.Style{Gap: 10},
@@ -1371,14 +1613,20 @@ func settingsView(cx *core.Scope, app *AppState) core.Node {
 								ui.Input{
 									Value:       app.newSiteKey.Get,
 									OnChange:    func(s string) { app.newSiteKey.Set(s) },
-									Placeholder: "唯一标识 Key（可选，留空自动生成）",
-									Style:       core.Style{Width: core.Pt(220)},
+									Placeholder: "Key（可选）",
+									Style:       core.Style{Width: core.Pt(160)},
 								},
 								ui.Input{
 									Value:       app.newSiteName.Get,
 									OnChange:    func(s string) { app.newSiteName.Set(s) },
 									Placeholder: "站点名称（如：量子资源）",
 									Style:       core.Style{FlexGrow: 1, FlexShrink: 1},
+								},
+								ui.Input{
+									Value:       app.newSiteGroup.Get,
+									OnChange:    func(s string) { app.newSiteGroup.Set(s) },
+									Placeholder: "分组（如：综合、动漫）",
+									Style:       core.Style{Width: core.Pt(180)},
 								},
 							},
 						},
@@ -1445,19 +1693,140 @@ func settingsView(cx *core.Scope, app *AppState) core.Node {
 				},
 			),
 
+			// Remote subscription sync
+			sectionCard(
+				lucide.RotateCw,
+				"远程订阅源同步",
+				"填入远程片源 JSON 订阅链接，一键拉取并更新站点列表",
+				nil,
+				core.View{
+					Style: core.Style{Gap: 10},
+					Children: []core.Node{
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+							Children: []core.Node{
+								ui.Input{
+									Value:       app.subURL.Get,
+									OnChange:    func(s string) { app.subURL.Set(s) },
+									OnSubmit:    func(string) { app.syncSubscription() },
+									Placeholder: "https://example.com/sites.json",
+									Style:       core.Style{FlexGrow: 1, FlexShrink: 1, FontFamily: core.FontMonospace, FontSize: 12.5},
+								},
+								ui.Button{
+									Text:    "拉取并同步",
+									Icon:    lucide.RotateCw,
+									Size:    ui.SizeSmall,
+									OnPress: app.syncSubscription,
+								},
+							},
+						},
+						core.Show{
+							When: func() bool { return app.subMsg.Get() != "" },
+							Then: func(cx *core.Scope) core.Node {
+								return core.View{
+									Style:     core.Style{Padding: core.Symmetric(7, 12), CornerRadius: 8},
+									StyleFunc: func() core.Style { return core.Style{Background: ui.TintsOf(cx).Accent()} },
+									Children:  []core.Node{ui.Textf(app.subMsg.Get, 12.5, ui.Medium, colors.Accent)},
+								}
+							},
+						},
+					},
+				},
+			),
+
+			// Backup & Restore
+			sectionCard(
+				lucide.Archive,
+				"备份与恢复",
+				"一键导出或恢复全部片源、收藏、观看历史与设置",
+				nil,
+				ui.Input{
+					Value:       app.backupJSON.Get,
+					OnChange:    func(s string) { app.backupJSON.Set(s) },
+					Multiline:   true,
+					Placeholder: "点击「生成备份 JSON」导出完整数据，或粘贴备份 JSON 后点击「从 JSON 恢复」...",
+					Style:       core.Style{Height: core.Pt(96), FontFamily: core.FontMonospace, FontSize: 12},
+				},
+				core.View{
+					Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: 8},
+					Children: []core.Node{
+						ui.Button{
+							Text:    "生成备份 JSON",
+							Icon:    lucide.Download,
+							Size:    ui.SizeSmall,
+							Variant: ui.ButtonOutline,
+							OnPress: app.exportBackup,
+						},
+						ui.Button{
+							Text:    "从 JSON 恢复",
+							Icon:    lucide.Check,
+							Size:    ui.SizeSmall,
+							Variant: ui.ButtonSecondary,
+							OnPress: app.importBackup,
+						},
+					},
+				},
+				core.Show{
+					When: func() bool { return app.backupMsg.Get() != "" },
+					Then: func(cx *core.Scope) core.Node {
+						return core.View{
+							Style:     core.Style{Padding: core.Symmetric(7, 12), CornerRadius: 8},
+							StyleFunc: func() core.Style { return core.Style{Background: ui.TintsOf(cx).Accent()} },
+							Children:  []core.Node{ui.Textf(app.backupMsg.Get, 12.5, ui.Medium, colors.Accent)},
+						}
+					},
+				},
+			),
+
 			// Configured sites list
 			sectionCard(
 				lucide.Film,
 				"已配置片源",
-				"开启或关闭单个站点，或移除不再使用的片源",
-				ui.Badge{
-					TextFunc: func() string {
-						return fmt.Sprintf("%d 个站点", len(app.sites.Get()))
+				"监测片源可用性、一键关闭失败源，或单独管理每个站点",
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+					Children: []core.Node{
+						core.Dynamic(func(cx *core.Scope) core.Node {
+							checking := app.siteChecking.Get()
+							text := "一键监测"
+							if checking {
+								text = "监测中..."
+							}
+							return ui.Button{
+								Text:     text,
+								Icon:     lucide.Activity,
+								Size:     ui.SizeSmall,
+								Variant:  ui.ButtonSecondary,
+								Disabled: func() bool { return checking || len(app.sites.Get()) == 0 },
+								OnPress:  app.checkAllSites,
+							}
+						}),
+						core.Dynamic(func(cx *core.Scope) core.Node {
+							failed := app.failedActiveSiteCount()
+							text := "一键关闭失败源"
+							if failed > 0 {
+								text = fmt.Sprintf("关闭失败源 (%d)", failed)
+							}
+							return ui.Button{
+								Text:     text,
+								Icon:     lucide.CirclePower,
+								Size:     ui.SizeSmall,
+								Variant:  ui.ButtonOutline,
+								Disabled: func() bool { return failed == 0 },
+								OnPress:  app.disableFailedSites,
+							}
+						}),
+						ui.Badge{
+							TextFunc: func() string {
+								return fmt.Sprintf("%d 个站点", len(app.sites.Get()))
+							},
+							Variant: ui.BadgeNeutral,
+						},
 					},
-					Variant: ui.BadgeNeutral,
 				},
 				core.Dynamic(func(cx *core.Scope) core.Node {
 					sites := app.sites.Get()
+					healthMap := app.siteHealth.Get()
 					if len(sites) == 0 {
 						return core.View{
 							Style:    core.Style{Padding: core.Symmetric(16, 0), AlignItems: core.AlignCenter},
@@ -1468,6 +1837,24 @@ func settingsView(cx *core.Scope, app *AppState) core.Node {
 					for i, s := range sites {
 						idx := i
 						site := s
+						res := healthMap[site.Key]
+
+						titleBadges := []core.Node{
+							ui.Text(site.Name, 13.5, ui.Semibold, colors.Text),
+							ui.Badge{Text: site.Key, Variant: ui.BadgeOutline},
+						}
+						if site.Group != "" {
+							titleBadges = append(titleBadges, ui.Badge{Text: site.Group, Variant: ui.BadgeAccent})
+						}
+						switch res.Status {
+						case cms.HealthChecking:
+							titleBadges = append(titleBadges, ui.Badge{Text: "检测中...", Variant: ui.BadgeNeutral})
+						case cms.HealthOK:
+							titleBadges = append(titleBadges, ui.Badge{Text: fmt.Sprintf("正常 %dms", res.LatencyMS), Variant: ui.BadgeUp})
+						case cms.HealthFailed:
+							titleBadges = append(titleBadges, ui.Badge{Text: "失败", Variant: ui.BadgeDown})
+						}
+
 						rows = append(rows, core.View{
 							Style: core.Style{
 								Direction:      core.Row,
@@ -1493,6 +1880,9 @@ func settingsView(cx *core.Scope, app *AppState) core.Node {
 										FlexShrink:   0,
 									},
 									StyleFunc: func() core.Style {
+										if res.Status == cms.HealthFailed {
+											return core.Style{Background: colors.Danger()}
+										}
 										if site.Active {
 											return core.Style{Background: colors.Up()}
 										}
@@ -1503,11 +1893,8 @@ func settingsView(cx *core.Scope, app *AppState) core.Node {
 									Style: core.Style{Gap: 2, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
 									Children: []core.Node{
 										core.View{
-											Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-											Children: []core.Node{
-												ui.Text(site.Name, 13.5, ui.Semibold, colors.Text),
-												ui.Badge{Text: site.Key, Variant: ui.BadgeOutline},
-											},
+											Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+											Children: titleBadges,
 										},
 										core.Text{
 											Content:  site.API,
@@ -1519,6 +1906,12 @@ func settingsView(cx *core.Scope, app *AppState) core.Node {
 											StyleFunc: ui.Colored(colors.Muted),
 										},
 									},
+								},
+								ui.IconButton{
+									Icon:    lucide.RotateCw,
+									Label:   "检测 " + site.Name,
+									Size:    28,
+									OnPress: func() { app.checkSingleSite(site) },
 								},
 								ui.Switch{
 									Checked:  func() bool { return site.Active },

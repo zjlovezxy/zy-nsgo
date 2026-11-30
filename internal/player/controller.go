@@ -36,14 +36,17 @@ type Controller struct {
 	Rate      *core.Signal[float32]
 	Position  *core.Signal[time.Duration]
 	Duration  *core.Signal[time.Duration]
-	Buffering *core.Signal[bool]
-	Error     *core.Signal[string]
+	Buffering    *core.Signal[bool]
+	Error        *core.Signal[string]
+	SkipIntroSec *core.Signal[int]
+	SkipOutroSec *core.Signal[int]
 
 	store        *store.Store
 	proxy        *proxy.Server
 	current      PlayRequest
 	pendingSeek  time.Duration
 	lastSaved    time.Time
+	outroSkipped bool
 	OnEpisodeEnd func()
 }
 
@@ -51,6 +54,8 @@ type Controller struct {
 const (
 	settingPlayerVolume = "player_volume"
 	settingPlayerMuted  = "player_muted"
+	settingSkipIntroSec = "skip_intro_sec"
+	settingSkipOutroSec = "skip_outro_sec"
 )
 
 func parseSavedVolume(raw string) float32 {
@@ -71,9 +76,19 @@ func parseSavedVolume(raw string) float32 {
 	return float32(v)
 }
 
+func parseNonNegativeInt(raw string) int {
+	v, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}
+
 func NewController(cx *core.Scope, st *store.Store, px *proxy.Server) *Controller {
 	vol := float32(1.0)
 	muted := false
+	skipIntro := 0
+	skipOutro := 0
 	if st != nil {
 		if rawVol, err := st.GetSetting(settingPlayerVolume); err == nil {
 			vol = parseSavedVolume(rawVol)
@@ -81,20 +96,28 @@ func NewController(cx *core.Scope, st *store.Store, px *proxy.Server) *Controlle
 		if rawMuted, err := st.GetSetting(settingPlayerMuted); err == nil && rawMuted == "true" {
 			muted = true
 		}
+		if rawIntro, err := st.GetSetting(settingSkipIntroSec); err == nil {
+			skipIntro = parseNonNegativeInt(rawIntro)
+		}
+		if rawOutro, err := st.GetSetting(settingSkipOutroSec); err == nil {
+			skipOutro = parseNonNegativeInt(rawOutro)
+		}
 	}
 	return &Controller{
-		Ref:       &core.Ref{},
-		Source:    core.NewSignal(cx, ""),
-		Paused:    core.NewSignal(cx, false),
-		Muted:     core.NewSignal(cx, muted),
-		Volume:    core.NewSignal[float32](cx, vol),
-		Rate:      core.NewSignal[float32](cx, 1.0),
-		Position:  core.NewSignal(cx, time.Duration(0)),
-		Duration:  core.NewSignal(cx, time.Duration(0)),
-		Buffering: core.NewSignal(cx, false),
-		Error:     core.NewSignal(cx, ""),
-		store:     st,
-		proxy:     px,
+		Ref:          &core.Ref{},
+		Source:       core.NewSignal(cx, ""),
+		Paused:       core.NewSignal(cx, false),
+		Muted:        core.NewSignal(cx, muted),
+		Volume:       core.NewSignal[float32](cx, vol),
+		Rate:         core.NewSignal[float32](cx, 1.0),
+		Position:     core.NewSignal(cx, time.Duration(0)),
+		Duration:     core.NewSignal(cx, time.Duration(0)),
+		Buffering:    core.NewSignal(cx, false),
+		Error:        core.NewSignal(cx, ""),
+		SkipIntroSec: core.NewSignal(cx, skipIntro),
+		SkipOutroSec: core.NewSignal(cx, skipOutro),
+		store:        st,
+		proxy:        px,
 	}
 }
 
@@ -137,6 +160,7 @@ func computeResumePosition(rec *store.HistoryRecord, episodeURL string) time.Dur
 func (c *Controller) Play(req PlayRequest) {
 	c.current = req
 	c.pendingSeek = 0
+	c.outroSkipped = false
 	c.lastSaved = time.Time{}
 	c.Error.Set("")
 	c.Position.Set(0)
@@ -147,9 +171,36 @@ func (c *Controller) Play(req PlayRequest) {
 			c.pendingSeek = computeResumePosition(rec, req.URL)
 		}
 	}
+	if c.pendingSeek == 0 {
+		if intro := c.SkipIntroSec.GetUntracked(); intro > 0 {
+			c.pendingSeek = time.Duration(intro) * time.Second
+		}
+	}
 
 	c.Paused.Set(false)
 	c.Source.Set(ResolvePlayURL(req, c.proxy))
+}
+
+// SetSkipIntro updates and persists the intro skip duration in seconds.
+func (c *Controller) SetSkipIntro(sec int) {
+	if sec < 0 {
+		sec = 0
+	}
+	c.SkipIntroSec.Set(sec)
+	if c.store != nil {
+		_ = c.store.SetSetting(settingSkipIntroSec, strconv.Itoa(sec))
+	}
+}
+
+// SetSkipOutro updates and persists the outro skip duration in seconds.
+func (c *Controller) SetSkipOutro(sec int) {
+	if sec < 0 {
+		sec = 0
+	}
+	c.SkipOutroSec.Set(sec)
+	if c.store != nil {
+		_ = c.store.SetSetting(settingSkipOutroSec, strconv.Itoa(sec))
+	}
 }
 
 // TogglePause toggles playback pause state.
@@ -265,6 +316,18 @@ func (c *Controller) View(cx *core.Scope) core.Node {
 			}
 			if time.Since(c.lastSaved) >= 5*time.Second {
 				c.persistProgress(pos, dur)
+			}
+			if !c.outroSkipped && dur > 0 && pos > 0 {
+				if outro := c.SkipOutroSec.GetUntracked(); outro > 0 {
+					outroDur := time.Duration(outro) * time.Second
+					if dur > outroDur+5*time.Second && dur-pos <= outroDur {
+						c.outroSkipped = true
+						c.persistProgress(dur, dur)
+						if c.OnEpisodeEnd != nil {
+							c.OnEpisodeEnd()
+						}
+					}
+				}
 			}
 		},
 		OnPause: func(reason core.VideoPauseReason) {

@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS sites (
 	key TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
 	api TEXT NOT NULL,
+	group_name TEXT NOT NULL DEFAULT "",
 	active INTEGER NOT NULL DEFAULT 1,
 	sort_order INTEGER NOT NULL DEFAULT 0
 );
@@ -114,6 +115,8 @@ CREATE TABLE IF NOT EXISTS settings (
 	if _, err := db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
 	}
+	// Backwards-compatible column addition for existing databases.
+	_, _ = db.Exec(`ALTER TABLE sites ADD COLUMN group_name TEXT NOT NULL DEFAULT ""`)
 	return nil
 }
 
@@ -127,16 +130,16 @@ func (s *Store) UpsertSite(site cms.Site, sortOrder int) error {
 		active = 1
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO sites (key, name, api, active, sort_order) VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT(key) DO UPDATE SET name=excluded.name, api=excluded.api, active=excluded.active, sort_order=excluded.sort_order`,
-		site.Key, site.Name, site.API, active, sortOrder,
+		`INSERT INTO sites (key, name, api, group_name, active, sort_order) VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET name=excluded.name, api=excluded.api, group_name=excluded.group_name, active=excluded.active, sort_order=excluded.sort_order`,
+		site.Key, site.Name, site.API, strings.TrimSpace(site.Group), active, sortOrder,
 	)
 	return err
 }
 
 // ListSites returns all configured CMS sites ordered by sort_order then key.
 func (s *Store) ListSites() ([]cms.Site, error) {
-	rows, err := s.db.Query(`SELECT key, name, api, active FROM sites ORDER BY sort_order ASC, key ASC`)
+	rows, err := s.db.Query(`SELECT key, name, api, group_name, active FROM sites ORDER BY sort_order ASC, key ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +149,7 @@ func (s *Store) ListSites() ([]cms.Site, error) {
 	for rows.Next() {
 		var item cms.Site
 		var active int
-		if err := rows.Scan(&item.Key, &item.Name, &item.API, &active); err != nil {
+		if err := rows.Scan(&item.Key, &item.Name, &item.API, &item.Group, &active); err != nil {
 			return nil, err
 		}
 		item.Active = active != 0
@@ -162,11 +165,13 @@ func (s *Store) DeleteSite(key string) error {
 }
 
 type importSiteItem struct {
-	Key      string `json:"key"`
-	Name     string `json:"name"`
-	API      string `json:"api"`
-	Active   *bool  `json:"active"`
-	IsActive *bool  `json:"isActive"`
+	Key       string `json:"key"`
+	Name      string `json:"name"`
+	API       string `json:"api"`
+	Group     string `json:"group"`
+	GroupName string `json:"groupName"`
+	Active    *bool  `json:"active"`
+	IsActive  *bool  `json:"isActive"`
 }
 
 // ImportSitesJSON imports CMS sites from either a JSON array or zyfun-style {"sites": ...} object.
@@ -183,8 +188,8 @@ func (s *Store) ImportSitesJSON(data []byte) (int, error) {
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.Prepare(
-		`INSERT INTO sites (key, name, api, active, sort_order) VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT(key) DO UPDATE SET name=excluded.name, api=excluded.api, active=excluded.active, sort_order=excluded.sort_order`,
+		`INSERT INTO sites (key, name, api, group_name, active, sort_order) VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET name=excluded.name, api=excluded.api, group_name=excluded.group_name, active=excluded.active, sort_order=excluded.sort_order`,
 	)
 	if err != nil {
 		return 0, err
@@ -205,13 +210,17 @@ func (s *Store) ImportSitesJSON(data []byte) (int, error) {
 		if name == "" {
 			name = key
 		}
+		group := strings.TrimSpace(it.Group)
+		if group == "" {
+			group = strings.TrimSpace(it.GroupName)
+		}
 		active := 1
 		if it.Active != nil && !*it.Active {
 			active = 0
 		} else if it.IsActive != nil && !*it.IsActive {
 			active = 0
 		}
-		if _, err := stmt.Exec(key, name, api, active, i); err != nil {
+		if _, err := stmt.Exec(key, name, api, group, active, i); err != nil {
 			return 0, err
 		}
 		count++

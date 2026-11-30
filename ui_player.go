@@ -135,6 +135,35 @@ func detailPlayerView(cx *core.Scope, app *AppState, standalone bool) core.Node 
 			core.View{
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: 0},
 				Children: []core.Node{
+					ui.Button{
+						Text:    "外置播放",
+						Icon:    lucide.ExternalLink,
+						Size:    ui.SizeSmall,
+						Variant: ui.ButtonOutline,
+						OnPress: app.openInExternalPlayer,
+					},
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						variant := ui.ButtonOutline
+						text := "置顶"
+						if app.playerAlwaysOnTop.Get() {
+							variant = ui.ButtonPrimary
+							text = "已置顶"
+						}
+						return ui.Button{
+							Text:    text,
+							Icon:    lucide.Pin,
+							Size:    ui.SizeSmall,
+							Variant: variant,
+							OnPress: app.togglePlayerAlwaysOnTop,
+						}
+					}),
+					ui.Button{
+						Text:    "下载",
+						Icon:    lucide.Download,
+						Size:    ui.SizeSmall,
+						Variant: ui.ButtonOutline,
+						OnPress: app.downloadCurrentEpisode,
+					},
 					core.Dynamic(func(cx *core.Scope) core.Node {
 						favText := "收藏"
 						variant := ui.ButtonOutline
@@ -198,6 +227,48 @@ func detailPlayerView(cx *core.Scope, app *AppState, standalone bool) core.Node 
 			Children: []core.Node{
 				ui.Icon(lucide.Info, 15, colors.Danger),
 				ui.Text("播放提示: "+errMsg, 12.5, ui.Medium, colors.Danger),
+			},
+		}
+	})
+
+	downloadBanner := core.Dynamic(func(cx *core.Scope) core.Node {
+		msg := app.downloadMsg.Get()
+		if msg == "" {
+			return core.Group(nil)
+		}
+		isErr := strings.Contains(msg, "失败") || strings.Contains(msg, "请先") || strings.Contains(msg, "没有")
+		textColor := colors.Accent
+		bgFn := tints.Accent
+		if isErr {
+			textColor = colors.Danger
+			bgFn = tints.Danger
+		}
+		return core.View{
+			Style: core.Style{
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifySpaceBetween,
+				Gap:            8,
+				Padding:        core.Symmetric(7, 16),
+				FlexShrink:     0,
+			},
+			StyleFunc: func() core.Style {
+				return core.Style{Background: bgFn()}
+			},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, FlexShrink: 1},
+					Children: []core.Node{
+						ui.Icon(lucide.Download, 14, textColor),
+						ui.Text(msg, 12.5, ui.Medium, textColor),
+					},
+				},
+				ui.Button{
+					Text:    "关闭",
+					Size:    ui.SizeSmall,
+					Variant: ui.ButtonGhost,
+					OnPress: func() { app.downloadMsg.Set("") },
+				},
 			},
 		}
 	})
@@ -688,9 +759,60 @@ func detailPlayerView(cx *core.Scope, app *AppState, standalone bool) core.Node 
 							}
 						}
 
+						skipOptions := []ui.Option[int]{
+							{Value: 0, Label: "不跳过"},
+							{Value: 30, Label: "30 秒"},
+							{Value: 60, Label: "60 秒"},
+							{Value: 90, Label: "90 秒"},
+							{Value: 120, Label: "120 秒"},
+							{Value: 150, Label: "150 秒"},
+						}
+
 						return core.View{
 							Style: core.Style{Gap: 16},
 							Children: []core.Node{
+								core.View{
+									Style: core.Style{
+										Padding:      core.All(10),
+										CornerRadius: 10,
+										Gap:          8,
+									},
+									StyleFunc: ui.Filled(colors.Inset),
+									Children: []core.Node{
+										ui.Text("跳过片头 / 片尾", 12, ui.Semibold, colors.Muted),
+										core.View{
+											Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+											Children: []core.Node{
+												core.View{
+													Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1},
+													Children: []core.Node{
+														ui.Text("片头", 11, ui.Regular, colors.Faint),
+														ui.Select[int]{
+															Label:    "片头跳过",
+															Value:    app.player.SkipIntroSec.Get,
+															OnChange: app.player.SetSkipIntro,
+															Options:  skipOptions,
+															Style:    core.Style{Width: core.Pct(100)},
+														},
+													},
+												},
+												core.View{
+													Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1},
+													Children: []core.Node{
+														ui.Text("片尾", 11, ui.Regular, colors.Faint),
+														ui.Select[int]{
+															Label:    "片尾跳过",
+															Value:    app.player.SkipOutroSec.Get,
+															OnChange: app.player.SetSkipOutro,
+															Options:  skipOptions,
+															Style:    core.Style{Width: core.Pct(100)},
+														},
+													},
+												},
+											},
+										},
+									},
+								},
 								core.View{
 									Style: core.Style{Gap: 8},
 									Children: []core.Node{
@@ -707,8 +829,21 @@ func detailPlayerView(cx *core.Scope, app *AppState, standalone bool) core.Node 
 										core.View{
 											Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween},
 											Children: []core.Node{
-												ui.Text("选集", 12.5, ui.Semibold, colors.Muted),
-												ui.Text(fmt.Sprintf("共 %d 集", epTotal), 11.5, ui.Regular, colors.Faint),
+												core.View{
+													Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+													Children: []core.Node{
+														ui.Text("选集", 12.5, ui.Semibold, colors.Muted),
+														ui.Text(fmt.Sprintf("共 %d 集", epTotal), 11.5, ui.Regular, colors.Faint),
+													},
+												},
+												ui.Button{
+													Text:     "下载全集",
+													Icon:     lucide.Download,
+													Size:     ui.SizeSmall,
+													Variant:  ui.ButtonGhost,
+													Disabled: func() bool { return epTotal == 0 },
+													OnPress:  app.downloadAllEpisodes,
+												},
 											},
 										},
 										core.View{
@@ -732,7 +867,7 @@ func detailPlayerView(cx *core.Scope, app *AppState, standalone bool) core.Node 
 
 	leftStage := core.View{
 		Style:    ui.FillRest,
-		Children: []core.Node{videoStage, errorBanner, controlBar},
+		Children: []core.Node{videoStage, errorBanner, downloadBanner, controlBar},
 	}
 
 	return core.View{
