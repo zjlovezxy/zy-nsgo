@@ -5,74 +5,59 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nsgo-dev/nsgo"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"zy-nsgo/internal/cms"
 	"zy-nsgo/internal/proxy"
 	"zy-nsgo/internal/store"
 )
 
+func openDataStore() (*store.Store, error) {
+	cfgDir, err := os.UserConfigDir()
+	if err != nil {
+		cfgDir = "."
+	}
+	appDir := filepath.Join(cfgDir, "zy-mygo")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		return nil, err
+	}
+	return store.Open(filepath.Join(appDir, "zy.db"))
+}
+
 func main() {
+	st, err := openDataStore()
+	if err != nil {
+		log.Fatalf("open sqlite store: %v", err)
+	}
+	defer st.Close()
+
 	px := proxy.NewServer(true)
 	if err := px.Start(); err != nil {
-		log.Fatalf("start local proxy: %v", err)
+		log.Printf("start local proxy failed (continuing without proxy): %v", err)
+	} else {
+		defer px.Close()
 	}
-	defer px.Close()
 
 	client := cms.NewClient()
-	var openedStore *store.Store
+	app := newAppState(client, st, px)
 
-	nsgo.Run(
-		func(appScope *core.Scope) {
-			desktop.SetShutdownMode(appScope, desktop.ShutdownOnMainWindowClose)
-			nsgo.SetMainView(appScope, func(cx *core.Scope) core.Node {
-				cx.SetTheme(cinemaTheme())
-				if openedStore == nil {
-					st, err := openAppStore(cx)
-					if err != nil {
-						log.Fatalf("open store: %v", err)
-					}
-					openedStore = st
-				}
-				app := newAppState(appScope, cx, client, openedStore, px)
-				return RootView(cx, app)
-			})
-		},
-		nsgo.WindowSize(1280, 820),
-		nsgo.WindowConstraints(core.WindowConstraints{MinWidth: 920, MinHeight: 620}),
-	)
+	mygo.App.WhenReady(func() {
+		win := mygo.NewWindow(mygo.WindowOptions{
+			Title:     "ZyMyGo - 影视聚合播放器",
+			Width:     1280,
+			Height:    820,
+			MinWidth:  900,
+			MinHeight: 600,
+			Content:   ui.View(func() { RootView(app) }),
+		})
+		app.mainWin = win
+		win.OnClosed(func() {
+			app.closePlayerWindow()
+		})
+	})
 
-	if openedStore != nil {
-		_ = openedStore.Close()
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
 	}
-}
-
-func openAppStore(cx *core.Scope) (*store.Store, error) {
-	dbPath := resolveDBPath(cx)
-	st, err := store.Open(dbPath)
-	if err != nil && dbPath != ":memory:" {
-		return store.Open(":memory:")
-	}
-	return st, err
-}
-
-func resolveDBPath(cx *core.Scope) string {
-	if cx != nil {
-		if dataDir := cx.DataDir(); dataDir != "" {
-			if err := os.MkdirAll(dataDir, 0o755); err == nil {
-				return filepath.Join(dataDir, "data.db")
-			}
-		}
-	}
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "zy-nsgo.db"
-	}
-	appDir := filepath.Join(dir, "zy-nsgo")
-	if err := os.MkdirAll(appDir, 0o755); err != nil {
-		return "zy-nsgo.db"
-	}
-	return filepath.Join(appDir, "data.db")
 }

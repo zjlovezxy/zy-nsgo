@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/desktop"
-
 	"zy-nsgo/internal/aria2"
 	"zy-nsgo/internal/cms"
 	"zy-nsgo/internal/player"
@@ -74,7 +72,6 @@ func groupSearchResults(results []cms.SearchResult) []GroupedSearchItem {
 	return out
 }
 
-// siteGroups returns sorted distinct non-empty group names among active sites.
 func (a *AppState) siteGroups() []string {
 	seen := make(map[string]bool)
 	var groups []string
@@ -89,7 +86,6 @@ func (a *AppState) siteGroups() []string {
 	return groups
 }
 
-// selectSearchGroup selects all active sites belonging to group (or clears selection when group == "").
 func (a *AppState) selectSearchGroup(group string) {
 	a.searchGroupFilter.Set(group)
 	if group == "" {
@@ -106,21 +102,21 @@ func (a *AppState) selectSearchGroup(group string) {
 }
 
 func (a *AppState) togglePlayerAlwaysOnTop() {
-	next := !a.playerAlwaysOnTop.GetUntracked()
+	next := !a.playerAlwaysOnTop.Get()
 	a.playerAlwaysOnTop.Set(next)
-	level := desktop.WindowLevelNormal
-	if next {
-		level = desktop.WindowLevelFloating
+	if a.playerWin != nil && !a.playerWin.IsDestroyed() {
+		a.playerWin.SetAlwaysOnTop(next)
 	}
-	if a.playerCx != nil && a.playerWin != nil && !a.playerWin.Closed() {
-		desktop.SetWindowLevel(a.playerCx, level)
-	} else {
-		desktop.SetWindowLevel(a.cx, level)
+}
+
+func (a *AppState) togglePlayerFullScreen() {
+	if a.playerWin != nil && !a.playerWin.IsDestroyed() {
+		a.playerWin.ToggleFullScreen()
 	}
 }
 
 func (a *AppState) saveExternalPlayer() {
-	cmd := strings.TrimSpace(a.externalPlayer.GetUntracked())
+	cmd := strings.TrimSpace(a.externalPlayer.Get())
 	_ = a.store.SetSetting("external_player", cmd)
 	if cmd == "" {
 		a.settingsMsg.Set("外部播放器已设为系统默认")
@@ -135,7 +131,7 @@ func (a *AppState) setPlayerNotice(msg string, autoDismiss time.Duration) {
 	a.downloadMsg.Set(msg)
 	if autoDismiss > 0 && msg != "" {
 		time.AfterFunc(autoDismiss, func() {
-			a.cx.Post(func() {
+			a.post(func() {
 				if a.downloadMsgSeq == seq {
 					a.downloadMsg.Set("")
 				}
@@ -145,24 +141,24 @@ func (a *AppState) setPlayerNotice(msg string, autoDismiss time.Duration) {
 }
 
 func (a *AppState) openInExternalPlayer() {
-	det := a.detail.GetUntracked()
+	det := a.detail.Get()
 	if det == nil {
 		a.setPlayerNotice("当前没有可播放的影片", 3*time.Second)
 		return
 	}
-	li := a.activeLineIdx.GetUntracked()
-	ei := a.activeEpIdx.GetUntracked()
+	li := a.activeLineIdx.Get()
+	ei := a.activeEpIdx.Get()
 	if li < 0 || li >= len(det.Sources) || ei < 0 || ei >= len(det.Sources[li].Episodes) {
 		a.setPlayerNotice("请先选择剧集", 3*time.Second)
 		return
 	}
 	ep := det.Sources[li].Episodes[ei]
 	streamURL := ep.URL
-	if a.useProxy.GetUntracked() && a.proxy != nil {
+	if a.useProxy.Get() && a.proxy != nil {
 		streamURL = player.ResolvePlayURL(player.PlayRequest{URL: ep.URL, UseProxy: true}, a.proxy)
 	}
-	a.player.Paused.Set(true)
-	cmd := strings.TrimSpace(a.externalPlayer.GetUntracked())
+	a.player.Pause()
+	cmd := strings.TrimSpace(a.externalPlayer.Get())
 	if err := player.LaunchExternalPlayer(cmd, streamURL); err != nil {
 		a.setPlayerNotice("启动外部播放器失败: "+err.Error(), 4*time.Second)
 		return
@@ -171,12 +167,12 @@ func (a *AppState) openInExternalPlayer() {
 }
 
 func (a *AppState) downloadAllEpisodes() {
-	det := a.detail.GetUntracked()
+	det := a.detail.Get()
 	if det == nil {
 		a.setPlayerNotice("当前没有可下载的影片", 3*time.Second)
 		return
 	}
-	li := a.activeLineIdx.GetUntracked()
+	li := a.activeLineIdx.Get()
 	if li < 0 || li >= len(det.Sources) || len(det.Sources[li].Episodes) == 0 {
 		a.setPlayerNotice("当前线路没有可下载的剧集", 3*time.Second)
 		return
@@ -198,7 +194,7 @@ func (a *AppState) downloadAllEpisodes() {
 				okCount++
 			}
 		}
-		a.cx.Post(func() {
+		a.post(func() {
 			if okCount == 0 && lastErr != nil {
 				a.setPlayerNotice("批量推送失败: "+lastErr.Error(), 4*time.Second)
 				return
@@ -216,7 +212,7 @@ func (a *AppState) refreshDownloadTasks() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		tasks, err := a.aria2.ListTasks(ctx, cfg)
-		a.cx.Post(func() {
+		a.post(func() {
 			a.downloadsBusy.Set(false)
 			if err != nil {
 				a.downloadsErr.Set("获取 Aria2 任务失败: " + err.Error())
@@ -233,10 +229,10 @@ func (a *AppState) pauseDownloadTask(gid string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		if err := a.aria2.Pause(ctx, cfg, gid); err != nil {
-			a.cx.Post(func() { a.downloadsErr.Set("暂停失败: " + err.Error()) })
+			a.post(func() { a.downloadsErr.Set("暂停失败: " + err.Error()) })
 			return
 		}
-		a.cx.Post(a.refreshDownloadTasks)
+		a.post(a.refreshDownloadTasks)
 	}()
 }
 
@@ -246,10 +242,10 @@ func (a *AppState) unpauseDownloadTask(gid string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		if err := a.aria2.Unpause(ctx, cfg, gid); err != nil {
-			a.cx.Post(func() { a.downloadsErr.Set("恢复失败: " + err.Error()) })
+			a.post(func() { a.downloadsErr.Set("恢复失败: " + err.Error()) })
 			return
 		}
-		a.cx.Post(a.refreshDownloadTasks)
+		a.post(a.refreshDownloadTasks)
 	}()
 }
 
@@ -259,15 +255,15 @@ func (a *AppState) removeDownloadTask(gid string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		if err := a.aria2.Remove(ctx, cfg, gid); err != nil {
-			a.cx.Post(func() { a.downloadsErr.Set("移除失败: " + err.Error()) })
+			a.post(func() { a.downloadsErr.Set("移除失败: " + err.Error()) })
 			return
 		}
-		a.cx.Post(a.refreshDownloadTasks)
+		a.post(a.refreshDownloadTasks)
 	}()
 }
 
 func (a *AppState) syncSubscription() {
-	rawURL := strings.TrimSpace(a.subURL.GetUntracked())
+	rawURL := strings.TrimSpace(a.subURL.Get())
 	if rawURL == "" {
 		a.subMsg.Set("请填写远程订阅 JSON 地址")
 		return
@@ -280,34 +276,34 @@ func (a *AppState) syncSubscription() {
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
-			a.cx.Post(func() { a.subMsg.Set("订阅地址无效: " + err.Error()) })
+			a.post(func() { a.subMsg.Set("订阅地址无效: " + err.Error()) })
 			return
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			a.cx.Post(func() { a.subMsg.Set("拉取失败: " + err.Error()) })
+			a.post(func() { a.subMsg.Set("拉取失败: " + err.Error()) })
 			return
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode >= 400 {
-			a.cx.Post(func() { a.subMsg.Set(fmt.Sprintf("拉取失败: HTTP %d", resp.StatusCode)) })
+			a.post(func() { a.subMsg.Set(fmt.Sprintf("拉取失败: HTTP %d", resp.StatusCode)) })
 			return
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		if err != nil {
-			a.cx.Post(func() { a.subMsg.Set("读取响应失败: " + err.Error()) })
+			a.post(func() { a.subMsg.Set("读取响应失败: " + err.Error()) })
 			return
 		}
 		n, err := a.store.ImportSitesJSON(body)
-		a.cx.Post(func() {
+		a.post(func() {
 			if err != nil {
 				a.subMsg.Set("解析订阅失败: " + err.Error())
 				return
 			}
 			a.subMsg.Set(fmt.Sprintf("同步成功，已导入/更新 %d 个片源", n))
 			a.reloadSites()
-			if a.selectedSiteKey.GetUntracked() == "" {
-				for _, s := range a.sites.GetUntracked() {
+			if a.selectedSiteKey.Get() == "" {
+				for _, s := range a.sites.Get() {
 					if s.Active {
 						a.selectSite(s.Key)
 						break
@@ -329,7 +325,7 @@ func (a *AppState) exportBackup() {
 }
 
 func (a *AppState) importBackup() {
-	raw := strings.TrimSpace(a.backupJSON.GetUntracked())
+	raw := strings.TrimSpace(a.backupJSON.Get())
 	if raw == "" {
 		a.backupMsg.Set("请先粘贴备份 JSON 内容")
 		return

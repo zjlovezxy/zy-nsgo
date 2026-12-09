@@ -6,9 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"zy-nsgo/internal/aria2"
 	"zy-nsgo/internal/cms"
@@ -26,97 +25,86 @@ const (
 	tabSettings  = "settings"
 )
 
-// AppState holds reactive UI state and orchestrates CMS, SQLite store, proxy, and player.
+// AppState holds reactive MyGo UI state and orchestrates CMS, SQLite store, proxy, Aria2, and native video player.
 type AppState struct {
-	appScope      *core.Scope
-	cx            *core.Scope
-	playerWin     *desktop.Window
-	playerCx      *core.Scope
-	playerMounted *core.Signal[bool]
-	cms           *cms.Client
-	aria2         *aria2.Client
-	store         *store.Store
-	proxy         *proxy.Server
-	player        *player.Controller
+	mainWin   *mygo.Window
+	playerWin *mygo.Window
+	tickStop  chan struct{}
 
-	tab        *core.Signal[string]
-	detailOpen *core.Signal[bool]
+	cms    *cms.Client
+	aria2  *aria2.Client
+	store  *store.Store
+	proxy  *proxy.Server
+	player *player.Controller
 
-	sites           *core.Signal[[]cms.Site]
-	selectedSiteKey *core.Signal[string]
-	useProxy        *core.Signal[bool]
-	appearance      *core.Signal[string]
+	tab *ui.Signal[string]
 
-	categories     *core.Signal[[]cms.Category]
-	selectedCatID  *core.Signal[string]
-	page           *core.Signal[int]
-	pageCount      *core.Signal[int]
-	videos         *core.Signal[[]cms.VodItem]
-	loading        *core.Signal[bool]
-	loadingMore    *core.Signal[bool]
-	statusMsg      *core.Signal[string]
-	fullScreenMode *core.Signal[string]
+	sites           *ui.Signal[[]cms.Site]
+	selectedSiteKey *ui.Signal[string]
+	useProxy        *ui.Signal[bool]
 
-	searchQuery        *core.Signal[string]
-	searching          *core.Signal[bool]
-	searchResults      *core.Signal[[]cms.SearchResult]
-	searchSelectedKeys *core.Signal[map[string]bool]
-	searchGroupFilter  *core.Signal[string]
-	searchGroupByName  *core.Signal[bool]
+	categories    *ui.Signal[[]cms.Category]
+	selectedCatID *ui.Signal[string]
+	page          *ui.Signal[int]
+	pageCount     *ui.Signal[int]
+	videos        *ui.Signal[[]cms.VodItem]
+	loading       *ui.Signal[bool]
+	statusMsg     *ui.Signal[string]
 
-	favorites *core.Signal[[]store.FavoriteRecord]
-	history   *core.Signal[[]store.HistoryRecord]
+	searchQuery        *ui.Signal[string]
+	searching          *ui.Signal[bool]
+	searchResults      *ui.Signal[[]cms.SearchResult]
+	searchSelectedKeys *ui.Signal[map[string]bool]
+	searchGroupFilter  *ui.Signal[string]
+	searchGroupByName  *ui.Signal[bool]
 
-	detail            *core.Signal[*cms.VodDetail]
-	detailSite        *core.Signal[cms.Site]
-	detailLoading     *core.Signal[bool]
-	isFav             *core.Signal[bool]
-	activeLineIdx     *core.Signal[int]
-	activeEpIdx       *core.Signal[int]
-	playerPanelOpen   *core.Signal[bool]
-	playerSideTab     *core.Signal[string]
-	playerAlwaysOnTop *core.Signal[bool]
-	downloadMsg       *core.Signal[string]
+	favorites *ui.Signal[[]store.FavoriteRecord]
+	history   *ui.Signal[[]store.HistoryRecord]
+
+	detail            *ui.Signal[*cms.VodDetail]
+	detailSite        *ui.Signal[cms.Site]
+	detailLoading     *ui.Signal[bool]
+	isFav             *ui.Signal[bool]
+	activeLineIdx     *ui.Signal[int]
+	activeEpIdx       *ui.Signal[int]
+	playerPanelOpen   *ui.Signal[bool]
+	playerSideTab     *ui.Signal[string]
+	playerAlwaysOnTop *ui.Signal[bool]
+	downloadMsg       *ui.Signal[string]
 	downloadMsgSeq    uint64
 
 	// Settings form inputs
-	newSiteKey     *core.Signal[string]
-	newSiteName    *core.Signal[string]
-	newSiteGroup   *core.Signal[string]
-	newSiteAPI     *core.Signal[string]
-	importJSON     *core.Signal[string]
-	settingsMsg    *core.Signal[string]
-	subURL         *core.Signal[string]
-	subMsg         *core.Signal[string]
-	backupJSON     *core.Signal[string]
-	backupMsg      *core.Signal[string]
-	externalPlayer *core.Signal[string]
+	newSiteKey     *ui.Signal[string]
+	newSiteName    *ui.Signal[string]
+	newSiteGroup   *ui.Signal[string]
+	newSiteAPI     *ui.Signal[string]
+	importJSON     *ui.Signal[string]
+	settingsMsg    *ui.Signal[string]
+	subURL         *ui.Signal[string]
+	subMsg         *ui.Signal[string]
+	backupJSON     *ui.Signal[string]
+	backupMsg      *ui.Signal[string]
+	externalPlayer *ui.Signal[string]
 
 	// Aria2 settings & tasks
-	aria2RPCURL     *core.Signal[string]
-	aria2Secret     *core.Signal[string]
-	aria2Dir        *core.Signal[string]
-	aria2Msg        *core.Signal[string]
-	downloadTasks   *core.Signal[[]aria2.Task]
-	downloadsErr    *core.Signal[string]
-	downloadsBusy   *core.Signal[bool]
+	aria2RPCURL   *ui.Signal[string]
+	aria2Secret   *ui.Signal[string]
+	aria2Dir      *ui.Signal[string]
+	aria2Msg      *ui.Signal[string]
+	downloadTasks *ui.Signal[[]aria2.Task]
+	downloadsErr  *ui.Signal[string]
+	downloadsBusy *ui.Signal[bool]
 
 	// Source health monitoring
-	siteChecking *core.Signal[bool]
-	siteHealth   *core.Signal[map[string]cms.SiteCheckResult]
+	siteChecking *ui.Signal[bool]
+	siteHealth   *ui.Signal[map[string]cms.SiteCheckResult]
 }
 
-func newAppState(appScope, cx *core.Scope, client *cms.Client, st *store.Store, px *proxy.Server) *AppState {
+func newAppState(client *cms.Client, st *store.Store, px *proxy.Server) *AppState {
 	useProxy := true
 	if v, err := st.GetSetting("use_proxy"); err == nil && v == "false" {
 		useProxy = false
 	}
-	appearance := appearanceDark
-	if v, err := st.GetSetting("appearance"); err == nil && (v == appearanceDark || v == appearanceLight || v == appearanceSystem) {
-		appearance = v
-	}
-	applyAppearance(cx, appearance)
-
 	aria2RPCURL := aria2.DefaultRPCURL
 	if v, err := st.GetSetting("aria2_rpc_url"); err == nil && strings.TrimSpace(v) != "" {
 		aria2RPCURL = v
@@ -127,77 +115,70 @@ func newAppState(appScope, cx *core.Scope, client *cms.Client, st *store.Store, 
 	externalPlayer, _ := st.GetSetting("external_player")
 
 	a := &AppState{
-		appScope:           appScope,
-		cx:                 cx,
 		cms:                client,
 		aria2:              aria2.NewClient(),
 		store:              st,
 		proxy:              px,
-		player:             player.NewController(cx, st, px),
-		tab:                core.NewSignal(cx, tabBrowse),
-		detailOpen:         core.NewSignal(cx, false),
-		playerMounted:      core.NewSignal(cx, false),
-		sites:              core.NewSignalFunc[[]cms.Site](cx, nil, nil),
-		selectedSiteKey:    core.NewSignal(cx, ""),
-		useProxy:           core.NewSignal(cx, useProxy),
-		appearance:         core.NewSignal(cx, appearance),
-		categories:         core.NewSignalFunc[[]cms.Category](cx, nil, nil),
-		selectedCatID:      core.NewSignal(cx, ""),
-		page:               core.NewSignal(cx, 1),
-		pageCount:          core.NewSignal(cx, 1),
-		videos:             core.NewSignalFunc[[]cms.VodItem](cx, nil, nil),
-		loading:            core.NewSignal(cx, false),
-		loadingMore:        core.NewSignal(cx, false),
-		statusMsg:          core.NewSignal(cx, ""),
-		fullScreenMode:     core.NewSignal(cx, ""),
-		searchQuery:        core.NewSignal(cx, ""),
-		searching:          core.NewSignal(cx, false),
-		searchResults:      core.NewSignalFunc[[]cms.SearchResult](cx, nil, nil),
-		searchSelectedKeys: core.NewSignalFunc[map[string]bool](cx, map[string]bool{}, nil),
-		searchGroupFilter:  core.NewSignal(cx, ""),
-		searchGroupByName:  core.NewSignal(cx, true),
-		favorites:          core.NewSignalFunc[[]store.FavoriteRecord](cx, nil, nil),
-		history:            core.NewSignalFunc[[]store.HistoryRecord](cx, nil, nil),
-		detail:             core.NewSignalFunc[*cms.VodDetail](cx, nil, nil),
-		detailSite:         core.NewSignalFunc[cms.Site](cx, cms.Site{}, nil),
-		detailLoading:      core.NewSignal(cx, false),
-		isFav:              core.NewSignal(cx, false),
-		activeLineIdx:      core.NewSignal(cx, 0),
-		activeEpIdx:        core.NewSignal(cx, 0),
-		playerPanelOpen:    core.NewSignal(cx, true),
-		playerSideTab:      core.NewSignal(cx, "episodes"),
-		playerAlwaysOnTop:  core.NewSignal(cx, false),
-		downloadMsg:        core.NewSignal(cx, ""),
-		newSiteKey:         core.NewSignal(cx, ""),
-		newSiteName:        core.NewSignal(cx, ""),
-		newSiteGroup:       core.NewSignal(cx, ""),
-		newSiteAPI:         core.NewSignal(cx, ""),
-		importJSON:         core.NewSignal(cx, ""),
-		settingsMsg:        core.NewSignal(cx, ""),
-		subURL:             core.NewSignal(cx, subURL),
-		subMsg:             core.NewSignal(cx, ""),
-		backupJSON:         core.NewSignal(cx, ""),
-		backupMsg:          core.NewSignal(cx, ""),
-		externalPlayer:     core.NewSignal(cx, externalPlayer),
-		aria2RPCURL:        core.NewSignal(cx, aria2RPCURL),
-		aria2Secret:        core.NewSignal(cx, aria2Secret),
-		aria2Dir:           core.NewSignal(cx, aria2Dir),
-		aria2Msg:           core.NewSignal(cx, ""),
-		downloadTasks:      core.NewSignalFunc[[]aria2.Task](cx, nil, nil),
-		downloadsErr:       core.NewSignal(cx, ""),
-		downloadsBusy:      core.NewSignal(cx, false),
-		siteChecking:       core.NewSignal(cx, false),
-		siteHealth:         core.NewSignalFunc[map[string]cms.SiteCheckResult](cx, map[string]cms.SiteCheckResult{}, nil),
+		player:             player.NewController(st, px),
+		tab:                ui.NewSignal(tabBrowse),
+		sites:              ui.NewSignalFunc[[]cms.Site](nil, nil),
+		selectedSiteKey:    ui.NewSignal(""),
+		useProxy:           ui.NewSignal(useProxy),
+		categories:         ui.NewSignalFunc[[]cms.Category](nil, nil),
+		selectedCatID:      ui.NewSignal(""),
+		page:               ui.NewSignal(1),
+		pageCount:          ui.NewSignal(1),
+		videos:             ui.NewSignalFunc[[]cms.VodItem](nil, nil),
+		loading:            ui.NewSignal(false),
+		statusMsg:          ui.NewSignal(""),
+		searchQuery:        ui.NewSignal(""),
+		searching:          ui.NewSignal(false),
+		searchResults:      ui.NewSignalFunc[[]cms.SearchResult](nil, nil),
+		searchSelectedKeys: ui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
+		searchGroupFilter:  ui.NewSignal(""),
+		searchGroupByName:  ui.NewSignal(true),
+		favorites:          ui.NewSignalFunc[[]store.FavoriteRecord](nil, nil),
+		history:            ui.NewSignalFunc[[]store.HistoryRecord](nil, nil),
+		detail:             ui.NewSignalFunc[*cms.VodDetail](nil, nil),
+		detailSite:         ui.NewSignalFunc[cms.Site](cms.Site{}, nil),
+		detailLoading:      ui.NewSignal(false),
+		isFav:              ui.NewSignal(false),
+		activeLineIdx:      ui.NewSignal(0),
+		activeEpIdx:        ui.NewSignal(0),
+		playerPanelOpen:    ui.NewSignal(true),
+		playerSideTab:      ui.NewSignal("episodes"),
+		playerAlwaysOnTop:  ui.NewSignal(false),
+		downloadMsg:        ui.NewSignal(""),
+		newSiteKey:         ui.NewSignal(""),
+		newSiteName:        ui.NewSignal(""),
+		newSiteGroup:       ui.NewSignal(""),
+		newSiteAPI:         ui.NewSignal(""),
+		importJSON:         ui.NewSignal(""),
+		settingsMsg:        ui.NewSignal(""),
+		subURL:             ui.NewSignal(subURL),
+		subMsg:             ui.NewSignal(""),
+		backupJSON:         ui.NewSignal(""),
+		backupMsg:          ui.NewSignal(""),
+		externalPlayer:     ui.NewSignal(externalPlayer),
+		aria2RPCURL:        ui.NewSignal(aria2RPCURL),
+		aria2Secret:        ui.NewSignal(aria2Secret),
+		aria2Dir:           ui.NewSignal(aria2Dir),
+		aria2Msg:           ui.NewSignal(""),
+		downloadTasks:      ui.NewSignalFunc[[]aria2.Task](nil, nil),
+		downloadsErr:       ui.NewSignal(""),
+		downloadsBusy:      ui.NewSignal(false),
+		siteChecking:       ui.NewSignal(false),
+		siteHealth:         ui.NewSignalFunc[map[string]cms.SiteCheckResult](map[string]cms.SiteCheckResult{}, nil),
 	}
 
 	a.player.OnEpisodeEnd = func() {
-		a.cx.Post(func() {
-			det := a.detail.GetUntracked()
+		a.post(func() {
+			det := a.detail.Get()
 			if det == nil {
 				return
 			}
-			lineIdx := a.activeLineIdx.GetUntracked()
-			epIdx := a.activeEpIdx.GetUntracked()
+			lineIdx := a.activeLineIdx.Get()
+			epIdx := a.activeEpIdx.Get()
 			if lineIdx >= 0 && lineIdx < len(det.Sources) {
 				if epIdx+1 < len(det.Sources[lineIdx].Episodes) {
 					a.playEpisode(lineIdx, epIdx+1)
@@ -210,8 +191,7 @@ func newAppState(appScope, cx *core.Scope, client *cms.Client, st *store.Store, 
 	a.reloadFavorites()
 	a.reloadHistory()
 
-	sites := a.sites.GetUntracked()
-	for _, s := range sites {
+	for _, s := range a.sites.Get() {
 		if s.Active {
 			a.selectSite(s.Key)
 			break
@@ -220,8 +200,20 @@ func newAppState(appScope, cx *core.Scope, client *cms.Client, st *store.Store, 
 	return a
 }
 
+// post schedules fn on the MyGo main UI thread.
+func (a *AppState) post(fn func()) {
+	if a.mainWin != nil && !a.mainWin.IsDestroyed() {
+		a.mainWin.Update(fn)
+		return
+	}
+	if a.playerWin != nil && !a.playerWin.IsDestroyed() {
+		a.playerWin.Update(fn)
+		return
+	}
+	fn()
+}
+
 func (a *AppState) switchTab(t string) {
-	a.detailOpen.Set(false)
 	a.tab.Set(t)
 	switch t {
 	case tabFavorites:
@@ -243,7 +235,7 @@ func (a *AppState) reloadSites() {
 }
 
 func (a *AppState) findSite(key string) (cms.Site, bool) {
-	for _, s := range a.sites.GetUntracked() {
+	for _, s := range a.sites.Get() {
 		if s.Key == key {
 			return s, true
 		}
@@ -253,7 +245,7 @@ func (a *AppState) findSite(key string) (cms.Site, bool) {
 
 func (a *AppState) activeSites() []cms.Site {
 	var out []cms.Site
-	for _, s := range a.sites.GetUntracked() {
+	for _, s := range a.sites.Get() {
 		if s.Active {
 			out = append(out, s)
 		}
@@ -278,8 +270,8 @@ func (a *AppState) loadCategories(site cms.Site) {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		cats, err := a.cms.Categories(ctx, site)
-		a.cx.Post(func() {
-			if a.selectedSiteKey.GetUntracked() != site.Key {
+		a.post(func() {
+			if a.selectedSiteKey.Get() != site.Key {
 				return
 			}
 			if err == nil {
@@ -296,152 +288,36 @@ func (a *AppState) loadPage(site cms.Site, catID string, pageNum int) {
 	a.selectedCatID.Set(catID)
 	a.page.Set(pageNum)
 	a.loading.Set(true)
-	a.loadingMore.Set(false)
 	a.statusMsg.Set("")
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		res, err := a.cms.List(ctx, site, catID, pageNum)
-		a.cx.Post(func() {
-			if a.selectedSiteKey.GetUntracked() != site.Key || a.selectedCatID.GetUntracked() != catID {
+		a.post(func() {
+			if a.selectedSiteKey.Get() != site.Key || a.selectedCatID.Get() != catID {
 				return
 			}
 			a.loading.Set(false)
 			if err != nil {
-				a.videos.Set(nil)
-				a.statusMsg.Set("加载失败: " + err.Error())
+				a.statusMsg.Set("加载列表失败: " + err.Error())
 				return
 			}
-			if len(res.Categories) > 0 && len(a.categories.GetUntracked()) == 0 {
+			if len(res.Categories) > 0 && len(a.categories.Get()) == 0 {
 				a.categories.Set(res.Categories)
 			}
-			pc := res.PageCount
-			if pc < 1 {
-				pc = 1
-			}
-			a.pageCount.Set(pc)
 			a.videos.Set(res.List)
-			if len(res.List) == 0 {
-				a.statusMsg.Set("该分类暂无数据")
-			}
-		})
-	}()
-}
-
-func (a *AppState) loadNextPage() {
-	if a.loading.GetUntracked() || a.loadingMore.GetUntracked() {
-		return
-	}
-	curPage := a.page.GetUntracked()
-	maxPage := a.pageCount.GetUntracked()
-	if curPage >= maxPage {
-		return
-	}
-	site, ok := a.findSite(a.selectedSiteKey.GetUntracked())
-	if !ok {
-		return
-	}
-	catID := a.selectedCatID.GetUntracked()
-	nextPage := curPage + 1
-	a.loadingMore.Set(true)
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		res, err := a.cms.List(ctx, site, catID, nextPage)
-		a.cx.Post(func() {
-			a.loadingMore.Set(false)
-			if a.selectedSiteKey.GetUntracked() != site.Key || a.selectedCatID.GetUntracked() != catID {
-				return
-			}
-			if err != nil {
-				a.statusMsg.Set("加载更多失败: " + err.Error())
-				return
-			}
 			if res.PageCount > 0 {
 				a.pageCount.Set(res.PageCount)
+			} else {
+				a.pageCount.Set(1)
 			}
-			existing := a.videos.GetUntracked()
-			seen := make(map[string]struct{}, len(existing))
-			for _, it := range existing {
-				seen[it.ID] = struct{}{}
-			}
-			merged := append([]cms.VodItem{}, existing...)
-			for _, it := range res.List {
-				if _, dup := seen[it.ID]; !dup {
-					seen[it.ID] = struct{}{}
-					merged = append(merged, it)
-				}
-			}
-			a.page.Set(nextPage)
-			a.videos.Set(merged)
 		})
 	}()
-}
-
-const (
-	fsNone   = ""
-	fsPage   = "page"
-	fsWindow = "window"
-)
-
-func (a *AppState) isPlayerExpanded() bool {
-	return a.fullScreenMode.Get() != fsNone
-}
-
-func (a *AppState) activePlayerScope() *core.Scope {
-	if a.playerCx != nil && a.playerWin != nil && !a.playerWin.Closed() {
-		return a.playerCx
-	}
-	return a.cx
-}
-
-func (a *AppState) togglePageFullScreen() {
-	scope := a.activePlayerScope()
-	cur := a.fullScreenMode.GetUntracked()
-	if cur == fsPage {
-		a.fullScreenMode.Set(fsNone)
-		return
-	}
-	if cur == fsWindow && desktop.FullScreen(scope) {
-		desktop.ToggleFullScreen(scope)
-	}
-	a.fullScreenMode.Set(fsPage)
-}
-
-func (a *AppState) toggleWindowFullScreen() {
-	scope := a.activePlayerScope()
-	cur := a.fullScreenMode.GetUntracked()
-	if cur == fsWindow {
-		a.fullScreenMode.Set(fsNone)
-		if desktop.FullScreen(scope) {
-			desktop.ToggleFullScreen(scope)
-		}
-		return
-	}
-	a.fullScreenMode.Set(fsWindow)
-	if !desktop.FullScreen(scope) {
-		desktop.ToggleFullScreen(scope)
-	}
-}
-
-func (a *AppState) exitPlayerFullScreen() {
-	scope := a.activePlayerScope()
-	if a.fullScreenMode.GetUntracked() != fsNone {
-		a.fullScreenMode.Set(fsNone)
-	}
-	if desktop.FullScreen(scope) {
-		desktop.ToggleFullScreen(scope)
-	}
-}
-
-func (a *AppState) selectSearchAllSites() {
-	a.searchSelectedKeys.Set(map[string]bool{})
 }
 
 func (a *AppState) toggleSearchSite(key string) {
-	cur := a.searchSelectedKeys.GetUntracked()
+	cur := a.searchSelectedKeys.Get()
 	next := make(map[string]bool, len(cur)+1)
 	for k, v := range cur {
 		if v {
@@ -456,105 +332,124 @@ func (a *AppState) toggleSearchSite(key string) {
 	a.searchSelectedKeys.Set(next)
 }
 
-func (a *AppState) runSearch(keyword string) {
-	kw := strings.TrimSpace(keyword)
-	if kw == "" {
+func (a *AppState) selectSearchAllSites() {
+	a.searchSelectedKeys.Set(map[string]bool{})
+}
+
+func (a *AppState) runSearch(query string) {
+	q := strings.TrimSpace(query)
+	if q == "" {
 		return
 	}
-	allSites := a.sites.GetUntracked()
-	selected := a.searchSelectedKeys.GetUntracked()
-	targetSites := allSites
+	a.searchQuery.Set(q)
+	selected := a.searchSelectedKeys.Get()
+	var targets []cms.Site
 	if len(selected) > 0 {
-		targetSites = make([]cms.Site, 0, len(selected))
-		for _, site := range allSites {
-			if selected[site.Key] {
-				site.Active = true
-				targetSites = append(targetSites, site)
+		for _, s := range a.sites.Get() {
+			if selected[s.Key] {
+				targets = append(targets, s)
 			}
 		}
+	} else {
+		targets = a.activeSites()
 	}
+	if len(targets) == 0 {
+		a.statusMsg.Set("没有可用的搜索片源，请先在设置中添加并启用站点")
+		return
+	}
+
 	a.searching.Set(true)
 	a.searchResults.Set(nil)
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		results := a.cms.AggregateSearch(ctx, targetSites, kw)
-		a.cx.Post(func() {
+		results := a.cms.AggregateSearch(ctx, targets, q)
+		a.post(func() {
 			a.searching.Set(false)
 			a.searchResults.Set(results)
 		})
 	}()
 }
 
-func (a *AppState) ensurePlayerWindow() {
-	a.playerMounted.Set(true)
-	if a.playerWin != nil && !a.playerWin.Closed() {
+func (a *AppState) ensurePlayerWindow(title string) {
+	if a.playerWin != nil && !a.playerWin.IsDestroyed() {
+		if title != "" {
+			a.playerWin.SetTitle(title + " - ZyMyGo")
+		}
 		a.playerWin.Focus()
-		a.detailOpen.Set(false)
 		return
 	}
-	w := desktop.OpenWindow(
-		a.appScope,
-		desktop.WindowOptions{
-			Key:         "player",
-			Title:       "ZyNSGo 播放器",
-			Width:       1180,
-			Height:      760,
-			Constraints: core.WindowConstraints{MinWidth: 780, MinHeight: 500},
-		},
-		func(winCx *core.Scope) core.Node {
-			winCx.SetTheme(cinemaTheme())
-			applyAppearance(winCx, a.appearance.GetUntracked())
-			a.playerCx = winCx
-			if curWin := desktop.CurrentWindow(winCx); curWin != nil {
-				curWin.OnClosing(winCx, func(c *core.WindowClosing) {
-					if a.playerMounted.GetUntracked() {
-						c.Cancel()
-						a.stopAndUnmountPlayer(curWin)
-						return
-					}
-					if a.playerWin == curWin {
-						a.playerWin = nil
-						a.playerCx = nil
-					}
+
+	winTitle := "播放器 - ZyMyGo"
+	if title != "" {
+		winTitle = title + " - ZyMyGo"
+	}
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title:     winTitle,
+		Width:     1120,
+		Height:    700,
+		MinWidth:  720,
+		MinHeight: 460,
+		Content:   ui.View(func() { detailPlayerView(a) }),
+	})
+	a.playerWin = win
+	a.startPlayerTicker()
+	win.OnClosed(func() {
+		a.stopPlayerTicker()
+		a.player.Stop()
+		a.playerAlwaysOnTop.Set(false)
+		if a.playerWin == win {
+			a.playerWin = nil
+		}
+		a.reloadHistory()
+	})
+}
+
+func (a *AppState) startPlayerTicker() {
+	a.stopPlayerTicker()
+	stop := make(chan struct{})
+	a.tickStop = stop
+	go func() {
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				a.post(func() {
+					a.player.Tick()
 				})
 			}
-			colors := ui.ColorsOf(winCx)
-			return core.View{
-				Style:     ui.FillRest,
-				StyleFunc: ui.Filled(colors.Background),
-				Children: []core.Node{
-					core.Show{
-						When: a.playerMounted.Get,
-						Then: func(cx *core.Scope) core.Node {
-							return detailPlayerView(cx, a, true)
-						},
-					},
-				},
-			}
-		},
-	)
-	if w != nil {
-		a.playerWin = w
-		a.detailOpen.Set(false)
-		return
+		}
+	}()
+}
+
+func (a *AppState) stopPlayerTicker() {
+	if a.tickStop != nil {
+		close(a.tickStop)
+		a.tickStop = nil
 	}
-	// Fallback on mobile/single-window targets.
-	a.playerWin = nil
-	a.playerCx = a.cx
-	a.detailOpen.Set(true)
+}
+
+func (a *AppState) closePlayerWindow() {
+	a.stopPlayerTicker()
+	a.player.Stop()
+	if a.playerWin != nil && !a.playerWin.IsDestroyed() {
+		a.playerWin.Close()
+		a.playerWin = nil
+	}
 }
 
 func (a *AppState) openDetail(site cms.Site, vodID string) {
-	a.ensurePlayerWindow()
 	a.detailSite.Set(site)
 	a.detail.Set(nil)
 	a.detailLoading.Set(true)
 	a.activeLineIdx.Set(0)
 	a.activeEpIdx.Set(0)
-	a.player.Paused.Set(true)
-	a.player.Source.Set("")
+	a.player.Error.Set("")
+	a.ensurePlayerWindow("")
 
 	fav, _ := a.store.IsFavorite(site.Key, vodID)
 	a.isFav.Set(fav)
@@ -564,15 +459,15 @@ func (a *AppState) openDetail(site cms.Site, vodID string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		det, err := a.cms.Detail(ctx, site, vodID)
-		a.cx.Post(func() {
+		a.post(func() {
 			a.detailLoading.Set(false)
 			if err != nil {
 				a.player.Error.Set("加载详情失败: " + err.Error())
 				return
 			}
 			a.detail.Set(det)
-			if a.playerCx != nil && a.playerWin != nil && !a.playerWin.Closed() && det.Name != "" {
-				desktop.SetTitle(a.playerCx, det.Name+" - ZyNSGo")
+			if a.playerWin != nil && !a.playerWin.IsDestroyed() && det.Name != "" {
+				a.playerWin.SetTitle(det.Name + " - ZyMyGo")
 			}
 			lineIdx, epIdx := matchSavedEpisode(det, savedRec)
 			if len(det.Sources) > 0 && len(det.Sources[lineIdx].Episodes) > 0 {
@@ -598,7 +493,6 @@ func matchSavedEpisode(det *cms.VodDetail, rec *store.HistoryRecord) (int, int) 
 			}
 		}
 	}
-	// Prefer a directly playable stream line (e.g. jinyingm3u8 over webpage jinyingyun).
 	for li, src := range det.Sources {
 		if strings.Contains(strings.ToLower(src.Name), "m3u8") && len(src.Episodes) > 0 {
 			return li, 0
@@ -614,8 +508,8 @@ func matchSavedEpisode(det *cms.VodDetail, rec *store.HistoryRecord) (int, int) 
 }
 
 func (a *AppState) playEpisode(lineIdx, epIdx int) {
-	det := a.detail.GetUntracked()
-	site := a.detailSite.GetUntracked()
+	det := a.detail.Get()
+	site := a.detailSite.Get()
 	if det == nil || lineIdx < 0 || lineIdx >= len(det.Sources) {
 		return
 	}
@@ -635,53 +529,17 @@ func (a *AppState) playEpisode(lineIdx, epIdx int) {
 		PlaySource:  src.Name,
 		EpisodeName: ep.Name,
 		URL:         ep.URL,
-		UseProxy:    a.useProxy.GetUntracked(),
+		UseProxy:    a.useProxy.Get(),
 	})
 }
 
-func (a *AppState) stopAndUnmountPlayer(win *desktop.Window) {
-	a.fullScreenMode.Set(fsNone)
-	a.player.Paused.Set(true)
-	a.player.Source.Set("")
-	a.playerMounted.Set(false)
-	a.detailOpen.Set(false)
-	a.reloadHistory()
-
-	if win != nil && !win.Closed() {
-		// Allow one render commit to unmount core.Video (calling apple.Video.Close)
-		// before destroying the NSWindow surface.
-		time.AfterFunc(40*time.Millisecond, func() {
-			a.cx.Post(func() {
-				if a.playerMounted.GetUntracked() {
-					return
-				}
-				if !win.Closed() {
-					win.Close()
-				}
-				if a.playerWin == win {
-					a.playerWin = nil
-					a.playerCx = nil
-				}
-			})
-		})
-	} else {
-		a.playerWin = nil
-		a.playerCx = nil
-	}
-}
-
-func (a *AppState) closeDetail() {
-	a.exitPlayerFullScreen()
-	a.stopAndUnmountPlayer(a.playerWin)
-}
-
 func (a *AppState) toggleFavorite() {
-	det := a.detail.GetUntracked()
-	site := a.detailSite.GetUntracked()
+	det := a.detail.Get()
+	site := a.detailSite.Get()
 	if det == nil {
 		return
 	}
-	if a.isFav.GetUntracked() {
+	if a.isFav.Get() {
 		_ = a.store.RemoveFavorite(site.Key, det.ID)
 		a.isFav.Set(false)
 	} else {
@@ -698,15 +556,13 @@ func (a *AppState) toggleFavorite() {
 }
 
 func (a *AppState) reloadFavorites() {
-	favs, err := a.store.ListFavorites()
-	if err == nil {
+	if favs, err := a.store.ListFavorites(); err == nil {
 		a.favorites.Set(favs)
 	}
 }
 
 func (a *AppState) reloadHistory() {
-	hist, err := a.store.ListHistory(100)
-	if err == nil {
+	if hist, err := a.store.ListHistory(100); err == nil {
 		a.history.Set(hist)
 	}
 }
@@ -720,27 +576,11 @@ func (a *AppState) setUseProxy(enabled bool) {
 	_ = a.store.SetSetting("use_proxy", val)
 }
 
-func (a *AppState) setAppearance(mode string) {
-	if mode != appearanceDark && mode != appearanceLight && mode != appearanceSystem {
-		mode = appearanceDark
-	}
-	a.appearance.Set(mode)
-	applyAppearance(a.cx, mode)
-	if a.playerCx != nil && a.playerWin != nil && !a.playerWin.Closed() {
-		applyAppearance(a.playerCx, mode)
-	}
-	_ = a.store.SetSetting("appearance", mode)
-}
-
-func (a *AppState) togglePlayerPanel() {
-	a.playerPanelOpen.Update(func(open bool) bool { return !open })
-}
-
 func (a *AppState) addSite() {
-	key := strings.TrimSpace(a.newSiteKey.GetUntracked())
-	name := strings.TrimSpace(a.newSiteName.GetUntracked())
-	group := strings.TrimSpace(a.newSiteGroup.GetUntracked())
-	api := strings.TrimSpace(a.newSiteAPI.GetUntracked())
+	key := strings.TrimSpace(a.newSiteKey.Get())
+	name := strings.TrimSpace(a.newSiteName.Get())
+	group := strings.TrimSpace(a.newSiteGroup.Get())
+	api := strings.TrimSpace(a.newSiteAPI.Get())
 	if api == "" {
 		a.settingsMsg.Set("请填写 CMS API 地址")
 		return
@@ -757,7 +597,7 @@ func (a *AppState) addSite() {
 		Group:  group,
 		API:    api,
 		Active: true,
-	}, len(a.sites.GetUntracked())); err != nil {
+	}, len(a.sites.Get())); err != nil {
 		a.settingsMsg.Set("保存失败: " + err.Error())
 		return
 	}
@@ -767,7 +607,7 @@ func (a *AppState) addSite() {
 	a.newSiteAPI.Set("")
 	a.settingsMsg.Set("已添加站点: " + name)
 	a.reloadSites()
-	if a.selectedSiteKey.GetUntracked() == "" {
+	if a.selectedSiteKey.Get() == "" {
 		a.selectSite(key)
 	}
 }
@@ -780,21 +620,12 @@ func (a *AppState) toggleSiteActive(site cms.Site, idx int) {
 
 func (a *AppState) deleteSite(key string) {
 	_ = a.store.DeleteSite(key)
-	if cur := a.searchSelectedKeys.GetUntracked(); cur[key] {
-		next := make(map[string]bool, len(cur))
-		for k, v := range cur {
-			if v && k != key {
-				next[k] = true
-			}
-		}
-		a.searchSelectedKeys.Set(next)
-	}
 	a.reloadSites()
-	if a.selectedSiteKey.GetUntracked() == key {
+	if a.selectedSiteKey.Get() == key {
 		a.selectedSiteKey.Set("")
 		a.categories.Set(nil)
 		a.videos.Set(nil)
-		for _, s := range a.sites.GetUntracked() {
+		for _, s := range a.sites.Get() {
 			if s.Active {
 				a.selectSite(s.Key)
 				break
@@ -804,7 +635,7 @@ func (a *AppState) deleteSite(key string) {
 }
 
 func (a *AppState) importSitesFromInput() {
-	raw := strings.TrimSpace(a.importJSON.GetUntracked())
+	raw := strings.TrimSpace(a.importJSON.Get())
 	if raw == "" {
 		a.settingsMsg.Set("请粘贴站点 JSON 配置")
 		return
@@ -817,8 +648,8 @@ func (a *AppState) importSitesFromInput() {
 	a.importJSON.Set("")
 	a.settingsMsg.Set(fmt.Sprintf("成功导入 %d 个站点", n))
 	a.reloadSites()
-	if a.selectedSiteKey.GetUntracked() == "" {
-		for _, s := range a.sites.GetUntracked() {
+	if a.selectedSiteKey.Get() == "" {
+		for _, s := range a.sites.Get() {
 			if s.Active {
 				a.selectSite(s.Key)
 				break
@@ -829,9 +660,9 @@ func (a *AppState) importSitesFromInput() {
 
 func (a *AppState) aria2Config() aria2.Config {
 	return aria2.Config{
-		RPCURL: strings.TrimSpace(a.aria2RPCURL.GetUntracked()),
-		Secret: strings.TrimSpace(a.aria2Secret.GetUntracked()),
-		Dir:    strings.TrimSpace(a.aria2Dir.GetUntracked()),
+		RPCURL: strings.TrimSpace(a.aria2RPCURL.Get()),
+		Secret: strings.TrimSpace(a.aria2Secret.Get()),
+		Dir:    strings.TrimSpace(a.aria2Dir.Get()),
 	}
 }
 
@@ -854,7 +685,7 @@ func (a *AppState) testAria2Connection() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		ver, err := a.aria2.GetVersion(ctx, cfg)
-		a.cx.Post(func() {
+		a.post(func() {
 			if err != nil {
 				a.aria2Msg.Set("连接失败: " + err.Error())
 				return
@@ -865,13 +696,13 @@ func (a *AppState) testAria2Connection() {
 }
 
 func (a *AppState) downloadCurrentEpisode() {
-	det := a.detail.GetUntracked()
+	det := a.detail.Get()
 	if det == nil {
 		a.setPlayerNotice("当前没有可下载的影片", 3*time.Second)
 		return
 	}
-	li := a.activeLineIdx.GetUntracked()
-	ei := a.activeEpIdx.GetUntracked()
+	li := a.activeLineIdx.Get()
+	ei := a.activeEpIdx.Get()
 	if li < 0 || li >= len(det.Sources) || ei < 0 || ei >= len(det.Sources[li].Episodes) {
 		a.setPlayerNotice("请先选择要下载的剧集", 3*time.Second)
 		return
@@ -885,7 +716,7 @@ func (a *AppState) downloadCurrentEpisode() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		gid, err := a.aria2.AddURI(ctx, cfg, ep.URL, filename)
-		a.cx.Post(func() {
+		a.post(func() {
 			if err != nil {
 				a.setPlayerNotice("下载推送失败: "+err.Error(), 4*time.Second)
 				return
@@ -896,15 +727,14 @@ func (a *AppState) downloadCurrentEpisode() {
 }
 
 func (a *AppState) checkAllSites() {
-	if a.siteChecking.GetUntracked() {
+	if a.siteChecking.Get() {
 		return
 	}
-	sites := a.sites.GetUntracked()
+	sites := a.sites.Get()
 	if len(sites) == 0 {
 		a.settingsMsg.Set("没有可监测的片源")
 		return
 	}
-
 	a.siteChecking.Set(true)
 	initial := make(map[string]cms.SiteCheckResult, len(sites))
 	for _, s := range sites {
@@ -917,8 +747,8 @@ func (a *AppState) checkAllSites() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		results := a.cms.CheckSites(ctx, sites, 6, 8*time.Second, func(res cms.SiteCheckResult) {
-			a.cx.Post(func() {
-				cur := a.siteHealth.GetUntracked()
+			a.post(func() {
+				cur := a.siteHealth.Get()
 				next := make(map[string]cms.SiteCheckResult, len(cur)+1)
 				for k, v := range cur {
 					next[k] = v
@@ -927,7 +757,6 @@ func (a *AppState) checkAllSites() {
 				a.siteHealth.Set(next)
 			})
 		})
-
 		okCount, failCount := 0, 0
 		for _, r := range results {
 			if r.Status == cms.HealthOK {
@@ -936,7 +765,7 @@ func (a *AppState) checkAllSites() {
 				failCount++
 			}
 		}
-		a.cx.Post(func() {
+		a.post(func() {
 			a.siteChecking.Set(false)
 			a.settingsMsg.Set(fmt.Sprintf("监测完成：可用 %d 个，失败 %d 个", okCount, failCount))
 		})
@@ -944,7 +773,7 @@ func (a *AppState) checkAllSites() {
 }
 
 func (a *AppState) checkSingleSite(site cms.Site) {
-	cur := a.siteHealth.GetUntracked()
+	cur := a.siteHealth.Get()
 	next := make(map[string]cms.SiteCheckResult, len(cur)+1)
 	for k, v := range cur {
 		next[k] = v
@@ -956,8 +785,8 @@ func (a *AppState) checkSingleSite(site cms.Site) {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		res := a.cms.CheckSite(ctx, site)
-		a.cx.Post(func() {
-			cur := a.siteHealth.GetUntracked()
+		a.post(func() {
+			cur := a.siteHealth.Get()
 			next := make(map[string]cms.SiteCheckResult, len(cur)+1)
 			for k, v := range cur {
 				next[k] = v
@@ -980,11 +809,11 @@ func (a *AppState) failedActiveSiteCount() int {
 }
 
 func (a *AppState) disableFailedSites() {
-	health := a.siteHealth.GetUntracked()
-	sites := a.sites.GetUntracked()
+	health := a.siteHealth.Get()
+	sites := a.sites.Get()
 	disabled := 0
 	selectedDisabled := false
-	selectedKey := a.selectedSiteKey.GetUntracked()
+	selectedKey := a.selectedSiteKey.Get()
 
 	for i, s := range sites {
 		if s.Active && health[s.Key].Status == cms.HealthFailed {
@@ -1007,7 +836,7 @@ func (a *AppState) disableFailedSites() {
 		a.selectedSiteKey.Set("")
 		a.categories.Set(nil)
 		a.videos.Set(nil)
-		for _, s := range a.sites.GetUntracked() {
+		for _, s := range a.sites.Get() {
 			if s.Active {
 				a.selectSite(s.Key)
 				break
@@ -1015,4 +844,3 @@ func (a *AppState) disableFailedSites() {
 		}
 	}
 }
-
