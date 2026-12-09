@@ -11,48 +11,87 @@ import (
 )
 
 func RootView(app *AppState) {
-	navBtn := func(id, label string) {
+	navBtn := func(id, icon, label string) {
 		ui.Dynamic(func() {
-			if app.tab.Get() == id {
-				ui.PrimaryButton(label).Style(s.Width(s.Fill)).OnClick(func() { app.switchTab(id) })
-			} else {
-				ui.Button(label).Style(s.Width(s.Fill)).OnClick(func() { app.switchTab(id) })
+			active := app.tab.Get() == id
+			bg := tokBgSidebar
+			fg := tokTextSub
+			if active {
+				bg = tokAccentSoft
+				fg = tokText
 			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(9, 12),
+				s.Gap(10),
+				s.Align(s.Center),
+				s.Radius(8),
+				s.Background(bg),
+			).OnClick(func() { app.switchTab(id) }).Children(func() {
+				ui.Text(icon).Style(s.FontSize(14), s.TextColor(fg))
+				ui.Text(label).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.TextColor(fg))
+			})
 		})
 	}
 
-	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
-		// Sidebar
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(tokBgLayout)).Children(func() {
+		// Lobe-style Sidebar
 		ui.Column().Style(
-			s.Width(200),
+			s.Width(216),
 			s.Height(s.Fill),
-			s.Padding(14),
-			s.Gap(8),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border),
+			s.Padding(16, 12),
+			s.Gap(6),
+			s.Background(tokBgSidebar),
+			s.BorderWidth(0, 1, 0, 0),
+			s.BorderColor(tokBorder),
 		).Children(func() {
-			ui.Text("ZyMyGo").Style(s.FontSize(18), s.FontWeight(s.Bold))
-			ui.Text("原生 GPU 影视播放器").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+			ui.Row().Style(s.Padding(4, 8), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Box().Style(
+					s.Width(32),
+					s.Height(32),
+					s.Radius(9),
+					s.Background(tokAccent),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+				).Children(func() {
+					ui.Text("▶").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(tokText))
+				})
+				ui.Column().Style(s.Gap(1)).Children(func() {
+					ui.Text("ZyMyGo").Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(tokText))
+					ui.Text("GPU 原生影院").Style(s.FontSize(11), s.TextColor(tokTextMuted))
+				})
+			})
 
-			ui.Box().Style(s.Height(8))
-			navBtn(tabBrowse, "影库浏览")
-			navBtn(tabSearch, "聚合搜索")
-			navBtn(tabFavorites, "我的收藏")
-			navBtn(tabHistory, "观看历史")
-			navBtn(tabDownloads, "下载管理")
-			navBtn(tabSettings, "源与设置")
+			ui.Box().Style(s.Height(10))
+			navBtn(tabBrowse, "🎬", "影库浏览")
+			navBtn(tabSearch, "🔍", "聚合搜索")
+			navBtn(tabFavorites, "★", "我的收藏")
+			navBtn(tabHistory, "◷", "观看历史")
+			navBtn(tabDownloads, "⬇", "下载管理")
+			navBtn(tabSettings, "⚙", "源与设置")
 
 			ui.Box().Style(s.Grow(1))
-			ui.Text(func() string {
-				if app.useProxy.Get() {
-					return "● 去广告代理运行中"
-				}
-				return "○ 去广告代理已关闭"
-			}).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(8, 10),
+				s.Radius(8),
+				s.Background(tokBgContainer),
+				s.BorderWidth(1),
+				s.BorderColor(tokBorderSub),
+				s.Align(s.Center),
+				s.Gap(8),
+			).Children(func() {
+				ui.Text(func() string {
+					if app.useProxy.Get() {
+						return "● 去广告代理运行中"
+					}
+					return "○ 去广告代理已关闭"
+				}).Style(s.FontSize(11.5), s.TextColor(tokSuccess))
+			})
 		})
 
 		// Main area
-		ui.Box().Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0)).Children(func() {
+		ui.Box().Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0), s.Background(tokBgLayout)).Children(func() {
 			ui.DynamicOn(app.tab.Get, func(tab string) {
 				switch tab {
 				case tabBrowse:
