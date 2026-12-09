@@ -9,10 +9,103 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
 	"zy-nsgo/internal/aria2"
 	"zy-nsgo/internal/cms"
 	"zy-nsgo/internal/player"
 )
+
+func appearanceToIdx(mode string) int {
+	switch mode {
+	case appearanceLight:
+		return 1
+	case appearanceSystem:
+		return 2
+	default:
+		return 0
+	}
+}
+
+func (a *AppState) applyAppearance(mode string) {
+	if mode != appearanceDark && mode != appearanceLight && mode != appearanceSystem {
+		mode = appearanceDark
+	}
+	a.appearance.Set(mode)
+	a.appearanceIdx.Set(appearanceToIdx(mode))
+	_ = a.store.SetSetting("appearance", mode)
+	switch mode {
+	case appearanceLight:
+		mygo.Theme.SetSource(mygo.ThemeLight)
+	case appearanceSystem:
+		mygo.Theme.SetSource(mygo.ThemeSystem)
+	default:
+		mygo.Theme.SetSource(mygo.ThemeDark)
+	}
+}
+
+func (a *AppState) applyAppearanceByIndex(idx int) {
+	switch idx {
+	case 1:
+		a.applyAppearance(appearanceLight)
+	case 2:
+		a.applyAppearance(appearanceSystem)
+	default:
+		a.applyAppearance(appearanceDark)
+	}
+}
+
+func (a *AppState) activeTheme() *ui.Theme {
+	switch a.appearance.Get() {
+	case appearanceLight:
+		return themeLight
+	case appearanceSystem:
+		if a.systemDark.Get() {
+			return themeDark
+		}
+		return themeLight
+	default:
+		return themeDark
+	}
+}
+
+func skipLabelFromSeconds(sec int) string {
+	if sec <= 0 {
+		return "不跳过"
+	}
+	return fmt.Sprintf("%d 秒", sec)
+}
+
+func skipSecondsFromLabel(label string) int {
+	switch strings.TrimSpace(label) {
+	case "30 秒":
+		return 30
+	case "60 秒":
+		return 60
+	case "90 秒":
+		return 90
+	case "120 秒":
+		return 120
+	case "150 秒":
+		return 150
+	default:
+		return 0
+	}
+}
+
+func rateFromLabel(label string) float64 {
+	switch strings.TrimSpace(label) {
+	case "1.25x":
+		return 1.25
+	case "1.5x":
+		return 1.5
+	case "2.0x":
+		return 2.0
+	default:
+		return 1.0
+	}
+}
 
 // GroupedSourceEntry represents one site's match for a grouped video title.
 type GroupedSourceEntry struct {

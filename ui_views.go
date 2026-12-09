@@ -11,102 +11,187 @@ import (
 )
 
 func RootView(app *AppState) {
-	navBtn := func(id, icon, label string) {
-		ui.Dynamic(func() {
-			active := app.tab.Get() == id
-			bg := tokBgSidebar
-			fg := tokTextSub
-			if active {
-				bg = tokAccentSoft
-				fg = tokText
-			}
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(9, 12),
-				s.Gap(10),
-				s.Align(s.Center),
-				s.Radius(8),
-				s.Background(bg),
-			).OnClick(func() { app.switchTab(id) }).Children(func() {
-				ui.Text(icon).Style(s.FontSize(14), s.TextColor(fg))
-				ui.Text(label).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.TextColor(fg))
+	bar := ui.Current().TitleBar()
+
+	navItem := func(id string, icon *ui.SVG, label string, countFn func() int) {
+		activeFn := func() bool { return app.tab.Get() == id }
+		ui.ButtonBase().Label(label).OnClick(func() { app.switchTab(id) }).Style(
+			s.Width(s.Fill),
+			s.Padding(8, 10),
+			s.Gap(10),
+			s.Radius(8),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Cursor(s.CursorPointer),
+			s.Dynamic(func() s.Attr {
+				if activeFn() {
+					return s.Of(s.Background(colAccentSoft))
+				}
+				return s.Of(s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)))
+			}),
+		).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
+				svgIcon(icon, 15, s.Palette.TextMuted).Style(s.Dynamic(func() s.Attr {
+					if activeFn() {
+						return s.TextColor(s.Palette.Accent)
+					}
+					return s.TextColor(s.Palette.TextMuted)
+				}))
+				ui.Text(label).Style(
+					s.FontSize(13.5),
+					s.NoWrap(true),
+					s.Dynamic(func() s.Attr {
+						if activeFn() {
+							return s.Of(s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+						}
+						return s.Of(s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+					}),
+				)
 			})
+			if countFn != nil {
+				ui.Dynamic(func() {
+					n := countFn()
+					if n <= 0 {
+						return
+					}
+					lobeTag(fmt.Sprintf("%d", n), tagNeutral)
+				})
+			}
 		})
 	}
 
-	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(tokBgLayout)).Children(func() {
-		// Lobe-style Sidebar
-		ui.Column().Style(
-			s.Width(216),
-			s.Height(s.Fill),
-			s.Padding(16, 12),
-			s.Gap(6),
-			s.Background(tokBgSidebar),
-			s.BorderWidth(0, 1, 0, 0),
-			s.BorderColor(tokBorder),
-		).Children(func() {
-			ui.Row().Style(s.Padding(4, 8), s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(
-					s.Width(32),
-					s.Height(32),
-					s.Radius(9),
-					s.Background(tokAccent),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-				).Children(func() {
-					ui.Text("▶").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(tokText))
-				})
-				ui.Column().Style(s.Gap(1)).Children(func() {
-					ui.Text("ZyMyGo").Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(tokText))
-					ui.Text("GPU 原生影院").Style(s.FontSize(11), s.TextColor(tokTextMuted))
-				})
-			})
+	sectionTitle := func(txt string) {
+		ui.Text(txt).Style(
+			s.FontSize(11),
+			s.FontWeight(s.Semibold),
+			s.TextColor(colFaint),
+			s.Padding(10, 10, 4, 10),
+		)
+	}
 
-			ui.Box().Style(s.Height(10))
-			navBtn(tabBrowse, "🎬", "影库浏览")
-			navBtn(tabSearch, "🔍", "聚合搜索")
-			navBtn(tabFavorites, "★", "我的收藏")
-			navBtn(tabHistory, "◷", "观看历史")
-			navBtn(tabDownloads, "⬇", "下载管理")
-			navBtn(tabSettings, "⚙", "源与设置")
-
-			ui.Box().Style(s.Grow(1))
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(8, 10),
-				s.Radius(8),
-				s.Background(tokBgContainer),
-				s.BorderWidth(1),
-				s.BorderColor(tokBorderSub),
-				s.Align(s.Center),
-				s.Gap(8),
+	ui.Themed(app.activeTheme).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			// Lobe-style Navigation Sidebar
+			ui.Column().Style(
+				s.Width(228),
+				s.Height(s.Fill),
+				s.Background(colSidebarBg),
+				s.BorderWidth(0, 1, 0, 0),
+				s.BorderColor(colLine),
+				s.Padding(0, 12, 14, 12),
 			).Children(func() {
-				ui.Text(func() string {
-					if app.useProxy.Get() {
-						return "● 去广告代理运行中"
-					}
-					return "○ 去广告代理已关闭"
-				}).Style(s.FontSize(11.5), s.TextColor(tokSuccess))
-			})
-		})
+				// Draggable top brand bar respecting OS traffic lights
+				ui.Row().DragWindow().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Gap(10),
+					s.Dynamic(func() s.Attr {
+						b := bar.Get()
+						topPad := max(b.Bottom+8, 16)
+						return s.Padding(topPad, 8, 12, 8)
+					}),
+				).Children(func() {
+					ui.Box().Style(
+						s.Width(34),
+						s.Height(34),
+						s.Radius(10),
+						ui.GradientFill(gradBrand),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Shadow(shadowCard),
+					).Children(func() {
+						svgIcon(icPlay, 15, colWhite)
+					})
+					ui.Column().Style(s.Gap(1)).Children(func() {
+						ui.Text("ZyMyGo").Style(s.FontSize(15.5), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+						ui.Text("GPU 原生影院").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					})
+				})
 
-		// Main area
-		ui.Box().Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0), s.Background(tokBgLayout)).Children(func() {
-			ui.DynamicOn(app.tab.Get, func(tab string) {
-				switch tab {
-				case tabBrowse:
-					browseView(app)
-				case tabSearch:
-					searchView(app)
-				case tabFavorites:
-					favoritesView(app)
-				case tabHistory:
-					historyView(app)
-				case tabDownloads:
-					downloadsView(app)
-				case tabSettings:
-					settingsView(app)
-				}
+				sectionTitle("发现")
+				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+					navItem(tabBrowse, icFilm, "影库浏览", nil)
+					navItem(tabSearch, icSearch, "聚合搜索", nil)
+				})
+
+				sectionTitle("片单")
+				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+					navItem(tabFavorites, icBookmark, "我的收藏", func() int { return len(app.favorites.Get()) })
+					navItem(tabHistory, icClock, "观看历史", func() int { return len(app.history.Get()) })
+				})
+
+				sectionTitle("系统")
+				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+					navItem(tabDownloads, icDownload, "下载管理", func() int { return len(app.downloadTasks.Get()) })
+					navItem(tabSettings, icSettings, "源与设置", nil)
+				})
+
+				ui.Spacer()
+
+				// Bottom proxy status & quick theme switcher
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.PaddingTop(10),
+					s.Gap(8),
+					s.BorderWidth(1, 0, 0, 0),
+					s.BorderColor(colLine),
+				).Children(func() {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(7, 10),
+						s.Radius(8),
+						s.Background(s.Palette.Surface),
+						s.BorderWidth(1),
+						s.BorderColor(colLine),
+						s.Align(s.Center),
+						s.Gap(8),
+					).Children(func() {
+						ui.Box().Style(
+							s.Width(7),
+							s.Height(7),
+							s.Radius(999),
+							s.Dynamic(func() s.Attr {
+								if app.useProxy.Get() {
+									return s.Background(s.Palette.Success)
+								}
+								return s.Background(colFaint)
+							}),
+						)
+						ui.Text(func() string {
+							if app.useProxy.Get() {
+								return "去广告代理运行中"
+							}
+							return "去广告代理已关闭"
+						}).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+					})
+
+					ui.Segmented(app.appearanceIdx, "深色", "浅色", "自动").
+						FillEqually().
+						Label("外观模式").
+						OnChange(func() {
+							app.applyAppearanceByIndex(app.appearanceIdx.Get())
+						})
+				})
+			})
+
+			// Main Content Area
+			ui.Box().Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0), s.Background(s.Palette.Background)).Children(func() {
+				ui.DynamicOn(app.tab.Get, func(tab string) {
+					switch tab {
+					case tabBrowse:
+						browseView(app)
+					case tabSearch:
+						searchView(app)
+					case tabFavorites:
+						favoritesView(app)
+					case tabHistory:
+						historyView(app)
+					case tabDownloads:
+						downloadsView(app)
+					case tabSettings:
+						settingsView(app)
+					}
+				})
 			})
 		})
 	})
@@ -114,133 +199,148 @@ func RootView(app *AppState) {
 
 func browseView(app *AppState) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// Header with sites & categories
-		ui.Column().Style(s.Width(s.Fill), s.Padding(14, 24), s.Gap(10), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text("影库浏览").Style(s.FontSize(20), s.FontWeight(s.Bold))
-				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Button("上一页").OnClick(func() {
-						if site, ok := app.findSite(app.selectedSiteKey.Get()); ok && app.page.Get() > 1 {
-							app.loadPage(site, app.selectedCatID.Get(), app.page.Get()-1)
-						}
-					})
-					ui.Text(func() string {
-						return fmt.Sprintf("第 %d / %d 页", app.page.Get(), app.pageCount.Get())
-					}).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-					ui.Button("下一页").OnClick(func() {
-						if site, ok := app.findSite(app.selectedSiteKey.Get()); ok && app.page.Get() < app.pageCount.Get() {
-							app.loadPage(site, app.selectedCatID.Get(), app.page.Get()+1)
-						}
-					})
-				})
-			})
-
-			// Active sites pills
-			ui.Dynamic(func() {
-				sites := app.activeSites()
-				if len(sites) == 0 {
-					ui.Text("尚未启用任何片源，请前往「源与设置」添加或导入。").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-					return
+		// Top header with pagination
+		lobePageHeader(
+			"影库浏览",
+			func() string {
+				site, ok := app.findSite(app.selectedSiteKey.Get())
+				if !ok {
+					return "选择或添加一个片源即可浏览最新片库"
 				}
-				cur := app.selectedSiteKey.Get()
-				ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-					for _, st := range sites {
-						site := st
-						if site.Key == cur {
-							ui.PrimaryButton(site.Name).OnClick(func() { app.selectSite(site.Key) })
-						} else {
-							ui.Button(site.Name).OnClick(func() { app.selectSite(site.Key) })
-						}
+				return fmt.Sprintf("当前站点：%s · 共 %d 部影片 · 第 %d / %d 页", site.Name, len(app.videos.Get()), app.page.Get(), app.pageCount.Get())
+			},
+			func() {
+				lobeIconBtn(icRefresh, "刷新当前页", 30, false, func() {
+					if site, ok := app.findSite(app.selectedSiteKey.Get()); ok {
+						app.loadPage(site, app.selectedCatID.Get(), app.page.Get())
 					}
 				})
+				lobeBtn(icChevronLeft, "上一页", btnOutline, func() {
+					if site, ok := app.findSite(app.selectedSiteKey.Get()); ok && app.page.Get() > 1 {
+						app.loadPage(site, app.selectedCatID.Get(), app.page.Get()-1)
+					}
+				})
+				ui.Text(func() string {
+					return fmt.Sprintf("%d / %d", app.page.Get(), app.pageCount.Get())
+				}).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.Padding(0, 4))
+				lobeBtn(icChevronRight, "下一页", btnOutline, func() {
+					if site, ok := app.findSite(app.selectedSiteKey.Get()); ok && app.page.Get() < app.pageCount.Get() {
+						app.loadPage(site, app.selectedCatID.Get(), app.page.Get()+1)
+					}
+				})
+			},
+		)
+
+		// Filter bar: Sites + Categories
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(12, 24),
+			s.Gap(10),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(colLine),
+		).Children(func() {
+			// Active sites row
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+				ui.Text("片源").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Overflow(s.ScrollX)).Children(func() {
+					ui.Dynamic(func() {
+						sites := app.activeSites()
+						if len(sites) == 0 {
+							ui.Text("尚未启用任何片源").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+							return
+						}
+						cur := app.selectedSiteKey.Get()
+						for _, st := range sites {
+							site := st
+							lobePill(site.Name, site.Key == cur, func() { app.selectSite(site.Key) })
+						}
+					})
+				})
 			})
 
-			// Categories pills
+			// Categories row
 			ui.Dynamic(func() {
 				cats := app.categories.Get()
 				if len(cats) == 0 {
 					return
 				}
 				curCat := app.selectedCatID.Get()
-				ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-					if curCat == "" {
-						ui.PrimaryButton("全部").OnClick(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					ui.Text("分类").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Overflow(s.ScrollX)).Children(func() {
+						lobePill("全部", curCat == "", func() {
 							if site, ok := app.findSite(app.selectedSiteKey.Get()); ok {
 								app.loadPage(site, "", 1)
 							}
 						})
-					} else {
-						ui.Button("全部").OnClick(func() {
-							if site, ok := app.findSite(app.selectedSiteKey.Get()); ok {
-								app.loadPage(site, "", 1)
-							}
-						})
-					}
-					for _, c := range cats {
-						cat := c
-						if cat.ID == curCat {
-							ui.PrimaryButton(cat.Name).OnClick(func() {
-								if site, ok := app.findSite(app.selectedSiteKey.Get()); ok {
-									app.loadPage(site, cat.ID, 1)
-								}
-							})
-						} else {
-							ui.Button(cat.Name).OnClick(func() {
+						for _, c := range cats {
+							cat := c
+							lobePill(cat.Name, cat.ID == curCat, func() {
 								if site, ok := app.findSite(app.selectedSiteKey.Get()); ok {
 									app.loadPage(site, cat.ID, 1)
 								}
 							})
 						}
-					}
+					})
 				})
 			})
 		})
 
-		// Video list
+		// Poster grid body
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(20), s.Gap(12)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(20, 24, 32, 24), s.Gap(16)).Children(func() {
 				ui.Show(func() bool { return app.statusMsg.Get() != "" }, func() {
-					ui.Text(app.statusMsg).Style(s.FontSize(12.5), s.TextColor(s.Palette.Accent))
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(10, 14),
+						s.Radius(10),
+						s.Background(colDangerSoft),
+						s.Align(s.Center),
+						s.Gap(8),
+					).Children(func() {
+						svgIcon(icInfo, 15, s.Palette.Danger)
+						ui.Text(app.statusMsg).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Danger))
+					})
 				})
+
 				ui.Dynamic(func() {
 					if app.loading.Get() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Spinner()
-							ui.Text("正在加载影片...").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-						})
+						posterSkeletonGrid(12)
+						return
+					}
+					if len(app.activeSites()) == 0 {
+						lobeEmptyState(
+							icFilm,
+							"尚未配置可用片源",
+							"请先在「源与设置」中添加 Apple CMS T1/T2 片源或导入 JSON 订阅。",
+							func() {
+								lobeBtn(icPlus, "前往添加片源", btnPrimary, func() { app.switchTab(tabSettings) })
+							},
+						)
 						return
 					}
 					vids := app.videos.Get()
 					if len(vids) == 0 {
-						ui.Text("暂无影片数据").Style(s.FontSize(13.5), s.TextColor(s.Palette.TextMuted))
+						lobeEmptyState(icFilm, "暂无影片数据", "切换其他分类或刷新片源试试。", nil)
 						return
 					}
 					site, ok := app.findSite(app.selectedSiteKey.Get())
 					if !ok {
 						return
 					}
-					ui.Row().Style(s.Gap(12), s.Wrap(true)).Children(func() {
+
+					ui.Box().Style(
+						s.Width(s.Fill),
+						s.Columns(s.RepeatAutoFill(s.Fr(1).Min(164))),
+						s.Gap(16),
+					).Children(func() {
 						for _, v := range vids {
 							item := v
-							ui.Column().Style(
-								s.Width(170),
-								s.Padding(10),
-								s.Gap(6),
-								s.Radius(10),
-								s.Background(s.Palette.Surface),
-								s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-							).OnClick(func() {
+							meta := strings.Trim(strings.Join(nonEmpty(item.Year, item.Area, item.TypeName), " · "), " ·")
+							posterCard(app.posters, item.Pic, item.Name, item.Remarks, meta, "", func() {
 								app.openDetail(site, item.ID)
-							}).Children(func() {
-								ui.Text(item.Name).Style(s.FontSize(13.5), s.FontWeight(s.Bold))
-								if item.Remarks != "" {
-									ui.Badge(item.Remarks)
-								}
-								meta := strings.Trim(strings.Join([]string{item.Year, item.Area, item.TypeName}, " · "), " ·")
-								if meta != "" {
-									ui.Text(meta).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
-								}
-							})
+							}, nil)
 						}
 					})
 				})
@@ -251,143 +351,201 @@ func browseView(app *AppState) {
 
 func searchView(app *AppState) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(14, 24), s.Gap(10), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-				ui.TextInput(app.searchQuery).Placeholder("输入片名、演员或导演关键字...").OnSubmit(func() {
-					app.runSearch(app.searchQuery.Get())
-				}).Style(s.Grow(1))
-				ui.PrimaryButton("搜索").OnClick(func() {
-					app.runSearch(app.searchQuery.Get())
+		lobePageHeader("聚合搜索", func() string {
+			return fmt.Sprintf("并发检索已启用的 %d 个片源", len(app.activeSites()))
+		}, nil)
+
+		// Search controls bar
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(14, 24),
+			s.Gap(12),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(colLine),
+		).Children(func() {
+			// Elevated search input box
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(6, 10),
+				s.Radius(12),
+				s.Background(colElevatedBg),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				s.Shadow(shadowCard),
+				s.Align(s.Center),
+				s.Gap(10),
+			).Children(func() {
+				svgIcon(icSearch, 16, s.Palette.TextMuted)
+				ui.TextInput(app.searchQuery).
+					Placeholder("输入片名、演员或导演关键字，按回车开始搜索...").
+					OnSubmit(func() { app.runSearch(app.searchQuery.Get()) }).
+					Style(s.Grow(1), s.Background(s.Transparent), s.BorderWidth(0))
+				ui.Show(func() bool { return app.searchQuery.Get() != "" }, func() {
+					lobeIconBtn(icX, "清空关键字", 26, false, func() {
+						app.searchQuery.Set("")
+						app.searchResults.Set(nil)
+					})
 				})
+				lobeBtnDyn(
+					icSearch,
+					func() string {
+						if app.searching.Get() {
+							return "搜索中..."
+						}
+						return "搜索"
+					},
+					func() btnVariant { return btnPrimary },
+					func() { app.runSearch(app.searchQuery.Get()) },
+				)
 			})
 
-			// Group filter & group-by-title switch
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+			// Group filter + group-by-title switch
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 				ui.Dynamic(func() {
 					groups := app.siteGroups()
 					if len(groups) == 0 {
-						ui.Box().Style(s.Grow(1))
+						ui.Spacer()
 						return
 					}
 					activeGrp := app.searchGroupFilter.Get()
 					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true), s.Grow(1)).Children(func() {
-						ui.Text("分组:").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-						if activeGrp == "" {
-							ui.PrimaryButton("全部分组").OnClick(func() { app.selectSearchGroup("") })
-						} else {
-							ui.Button("全部分组").OnClick(func() { app.selectSearchGroup("") })
-						}
+						ui.Text("分组").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+						lobePill("全部分组", activeGrp == "", func() { app.selectSearchGroup("") })
 						for _, g := range groups {
 							grp := g
-							if activeGrp == grp {
-								ui.PrimaryButton(grp).OnClick(func() { app.selectSearchGroup(grp) })
-							} else {
-								ui.Button(grp).OnClick(func() { app.selectSearchGroup(grp) })
-							}
+							lobePill(grp, activeGrp == grp, func() { app.selectSearchGroup(grp) })
 						}
 					})
 				})
-				ui.Switch(app.searchGroupByName, "按片名分组")
+				ui.Switch(app.searchGroupByName, "按片名分组").Label("按片名分组")
 			})
 
-			// Site filter pills
-			ui.Dynamic(func() {
-				sites := app.sites.Get()
-				selected := app.searchSelectedKeys.Get()
-				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-					ui.Text("范围:").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-					if len(selected) == 0 {
-						ui.PrimaryButton("全部启用源").OnClick(func() {
+			// Source scope row
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+				ui.Text("范围").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Overflow(s.ScrollX)).Children(func() {
+					ui.Dynamic(func() {
+						sites := app.sites.Get()
+						selected := app.searchSelectedKeys.Get()
+						lobePill("全部启用源", len(selected) == 0, func() {
 							app.searchGroupFilter.Set("")
 							app.selectSearchAllSites()
 						})
-					} else {
-						ui.Button("全部启用源").OnClick(func() {
-							app.searchGroupFilter.Set("")
-							app.selectSearchAllSites()
-						})
-					}
-					for _, st := range sites {
-						site := st
-						if selected[site.Key] {
-							ui.PrimaryButton("✓ " + site.Name).OnClick(func() {
-								app.searchGroupFilter.Set("")
-								app.toggleSearchSite(site.Key)
-							})
-						} else {
-							ui.Button(site.Name).OnClick(func() {
+						for _, st := range sites {
+							site := st
+							isSel := selected[site.Key]
+							label := site.Name
+							if isSel {
+								label = "✓ " + site.Name
+							}
+							lobePill(label, isSel, func() {
 								app.searchGroupFilter.Set("")
 								app.toggleSearchSite(site.Key)
 							})
 						}
-					}
+					})
 				})
 			})
 		})
 
-		// Results
+		// Results scroll body
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(20), s.Gap(12)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(20, 24, 32, 24), s.Gap(20)).Children(func() {
 				ui.Dynamic(func() {
 					if app.searching.Get() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Spinner()
-							ui.Text("正在并发搜索片源...").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+						ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
+								ui.Spinner()
+								ui.Text("正在并发搜索片源...").Style(s.FontSize(13.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
+							})
+							posterSkeletonGrid(6)
 						})
 						return
 					}
 					results := app.searchResults.Get()
 					if len(results) == 0 {
-						ui.Text("输入关键字即可在多个 CMS 片源中并发检索。").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+						lobeEmptyState(icSearch, "聚合多源检索", "输入影片名称、演员或导演，即可在多个 CMS 片源中一键并发搜索并直接播放。", nil)
 						return
 					}
+
 					if app.searchGroupByName.Get() {
 						grouped := groupSearchResults(results)
 						if len(grouped) == 0 {
-							ui.Text("未找到匹配影片").Style(s.FontSize(13.5), s.TextColor(s.Palette.TextMuted))
+							lobeEmptyState(icSearch, "未找到匹配影片", "尝试更换关键词或扩大搜索片源范围。", nil)
 							return
 						}
 						for _, g := range grouped {
 							grp := g
-							ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(8), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-									ui.Text(grp.Name).Style(s.FontSize(14.5), s.FontWeight(s.Bold))
-									ui.Badge(fmt.Sprintf("%d 个源", len(grp.Sources)))
-								})
-								ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-									for _, entry := range grp.Sources {
-										e := entry
-										label := e.Site.Name
-										if e.Item.Remarks != "" {
-											label += " · " + e.Item.Remarks
-										}
-										ui.Button(label).OnClick(func() {
-											app.openDetail(e.Site, e.Item.ID)
-										})
+							meta := strings.Trim(strings.Join(nonEmpty(grp.Year, grp.Area, grp.Remarks), " · "), " ·")
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.Padding(12),
+								s.Gap(14),
+								s.Radius(12),
+								s.Background(s.Palette.Surface),
+								s.BorderWidth(1),
+								s.BorderColor(colLine),
+								s.Shadow(shadowCard),
+								s.Align(s.Center),
+							).Children(func() {
+								posterBox(app.posters, grp.Pic, 280, s.Px(80), s.Px(116), 0, 8, "", "", false)
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
+									ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+										ui.Text(grp.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Ellipsis("…"))
+										lobeTag(fmt.Sprintf("%d 个源", len(grp.Sources)), tagAccent)
+									})
+									if meta != "" {
+										ui.Text(meta).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Ellipsis("…"))
 									}
+									ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+										for _, entry := range grp.Sources {
+											e := entry
+											label := e.Site.Name
+											if e.Item.Remarks != "" {
+												label += " · " + e.Item.Remarks
+											}
+											lobeBtn(icPlay, label, btnOutline, func() {
+												app.openDetail(e.Site, e.Item.ID)
+											})
+										}
+									})
 								})
 							})
 						}
 						return
 					}
 
-					// Per-site display
+					// Per-site poster grid
+					anyHits := false
 					for _, r := range results {
 						res := r
 						if res.Err != nil || len(res.Items) == 0 {
 							continue
 						}
-						ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-							ui.Text(fmt.Sprintf("%s (%d)", res.Site.Name, len(res.Items))).Style(s.FontSize(14), s.FontWeight(s.Bold))
-							ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+						anyHits = true
+						ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+								ui.Text(res.Site.Name).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+								lobeTag(fmt.Sprintf("%d 条结果", len(res.Items)), tagAccent)
+							})
+							ui.Box().Style(
+								s.Width(s.Fill),
+								s.Columns(s.RepeatAutoFill(s.Fr(1).Min(164))),
+								s.Gap(16),
+							).Children(func() {
 								for _, v := range res.Items {
 									item := v
-									ui.Button(item.Name).OnClick(func() {
+									meta := strings.Trim(strings.Join(nonEmpty(item.Year, item.Area, item.TypeName), " · "), " ·")
+									posterCard(app.posters, item.Pic, item.Name, item.Remarks, meta, res.Site.Name, func() {
 										app.openDetail(res.Site, item.ID)
-									})
+									}, nil)
 								}
 							})
 						})
+					}
+					if !anyHits {
+						lobeEmptyState(icSearch, "未找到匹配影片", "尝试更换关键词或扩大搜索片源范围。", nil)
 					}
 				})
 			})
@@ -397,37 +555,37 @@ func searchView(app *AppState) {
 
 func favoritesView(app *AppState) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Padding(16, 24), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-			ui.Text("我的收藏").Style(s.FontSize(20), s.FontWeight(s.Bold))
-		})
+		lobePageHeader("我的收藏", func() string {
+			return fmt.Sprintf("共收藏 %d 部影片", len(app.favorites.Get()))
+		}, nil)
+
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(20), s.Gap(10)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(20, 24, 32, 24), s.Gap(16)).Children(func() {
 				ui.Dynamic(func() {
 					favs := app.favorites.Get()
 					if len(favs) == 0 {
-						ui.Text("暂无收藏影片").Style(s.FontSize(13.5), s.TextColor(s.Palette.TextMuted))
+						lobeEmptyState(icBookmark, "暂无收藏影片", "在播放页点击「收藏」即可把喜欢的影片保存到这里。", nil)
 						return
 					}
-					for _, f := range favs {
-						fav := f
-						ui.Row().Style(s.Width(s.Fill), s.Padding(12), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
-							ui.Column().Style(s.Gap(2)).Children(func() {
-								ui.Text(fav.VodName).Style(s.FontSize(14), s.FontWeight(s.Bold))
-								ui.Text(fav.SiteKey + " · " + fav.Remarks).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-							})
-							ui.Row().Style(s.Gap(6)).Children(func() {
-								ui.PrimaryButton("播放").OnClick(func() {
-									if site, ok := app.findSite(fav.SiteKey); ok {
-										app.openDetail(site, fav.VodID)
-									}
-								})
-								ui.Button("取消收藏").OnClick(func() {
+					ui.Box().Style(
+						s.Width(s.Fill),
+						s.Columns(s.RepeatAutoFill(s.Fr(1).Min(164))),
+						s.Gap(16),
+					).Children(func() {
+						for _, f := range favs {
+							fav := f
+							posterCard(app.posters, fav.VodPic, fav.VodName, fav.Remarks, fav.SiteKey, fav.SiteKey, func() {
+								if site, ok := app.findSite(fav.SiteKey); ok {
+									app.openDetail(site, fav.VodID)
+								}
+							}, func() {
+								lobeBtn(icTrash, "移除收藏", btnGhost, func() {
 									_ = app.store.RemoveFavorite(fav.SiteKey, fav.VodID)
 									app.reloadFavorites()
-								})
+								}).Style(s.Width(s.Fill))
 							})
-						})
-					}
+						}
+					})
 				})
 			})
 		})
@@ -436,31 +594,68 @@ func favoritesView(app *AppState) {
 
 func historyView(app *AppState) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Padding(16, 24), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-			ui.Text("观看历史").Style(s.FontSize(20), s.FontWeight(s.Bold))
-		})
+		lobePageHeader("观看历史", func() string {
+			return fmt.Sprintf("最近观看 %d 部 · 自动保存续播进度", len(app.history.Get()))
+		}, nil)
+
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(20), s.Gap(10)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(20, 24, 32, 24), s.Gap(16)).Children(func() {
 				ui.Dynamic(func() {
 					hist := app.history.Get()
 					if len(hist) == 0 {
-						ui.Text("暂无观看历史").Style(s.FontSize(13.5), s.TextColor(s.Palette.TextMuted))
+						lobeEmptyState(icClock, "暂无观看历史", "播放过的剧集会自动记录进度，方便下次秒速续播。", nil)
 						return
 					}
-					for _, h := range hist {
-						rec := h
-						ui.Row().Style(s.Width(s.Fill), s.Padding(12), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
-							ui.Column().Style(s.Gap(2)).Children(func() {
-								ui.Text(rec.VodName).Style(s.FontSize(14), s.FontWeight(s.Bold))
-								ui.Text(fmt.Sprintf("%s · %s", rec.SiteKey, rec.EpisodeName)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-							})
-							ui.PrimaryButton("继续播放").OnClick(func() {
-								if site, ok := app.findSite(rec.SiteKey); ok {
-									app.openDetail(site, rec.VodID)
+					ui.Box().Style(
+						s.Width(s.Fill),
+						s.Columns(s.RepeatAutoFill(s.Fr(1).Min(360))),
+						s.Gap(14),
+					).Children(func() {
+						for _, h := range hist {
+							rec := h
+							ratio := 0.0
+							if rec.DurationMS > 0 && rec.PositionMS > 0 {
+								ratio = float64(rec.PositionMS) / float64(rec.DurationMS)
+								if ratio > 1 {
+									ratio = 1
 								}
+							}
+							posStr := formatDurationMS(rec.PositionMS)
+							durStr := formatDurationMS(rec.DurationMS)
+
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.Padding(12),
+								s.Gap(14),
+								s.Radius(12),
+								s.Background(s.Palette.Surface),
+								s.BorderWidth(1),
+								s.BorderColor(colLine),
+								s.Shadow(shadowCard),
+								s.Align(s.Center),
+							).Children(func() {
+								posterBox(app.posters, rec.VodPic, 240, s.Px(72), s.Px(104), 0, 8, "", "", false)
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(7)).Children(func() {
+									ui.Text(rec.VodName).Style(s.FontSize(14.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.MaxLines(1), s.Ellipsis("…"))
+									ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+										lobeTag(rec.SiteKey, tagOutline)
+										if rec.EpisodeName != "" {
+											lobeTag(rec.EpisodeName, tagAccent)
+										}
+									})
+									ui.ProgressBar(ratio).Style(s.Width(s.Fill), s.Height(4), s.Radius(999), s.Background(colInsetBg))
+									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+										ui.Text(fmt.Sprintf("已看 %s / %s", posStr, durStr)).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+										lobeBtn(icPlay, "继续播放", btnPrimary, func() {
+											if site, ok := app.findSite(rec.SiteKey); ok {
+												app.openDetail(site, rec.VodID)
+											}
+										})
+									})
+								})
 							})
-						})
-					}
+						}
+					})
 				})
 			})
 		})
@@ -468,165 +663,298 @@ func historyView(app *AppState) {
 }
 
 func settingsView(app *AppState) {
-	card := func(title, subtitle string, body func()) {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(10), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
-			ui.Column().Style(s.Gap(2)).Children(func() {
-				ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Bold))
-				if subtitle != "" {
-					ui.Text(subtitle).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-				}
-			})
-			body()
-		})
-	}
-
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Padding(16, 24), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-			ui.Text("源与设置").Style(s.FontSize(20), s.FontWeight(s.Bold))
-		})
+		lobePageHeader("源与设置", func() string {
+			return fmt.Sprintf("已配置 %d 个片源 · %d 个启用中", len(app.sites.Get()), len(app.activeSites()))
+		}, nil)
+
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(24), s.Gap(14)).Children(func() {
-				// Playback & Proxy & External Player
-				card("播放与代理", "配置本地去广告代理与外部播放器", func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						ui.Text("本地 m3u8 去广告代理").Style(s.FontSize(13.5))
-						ui.Button(func() string {
-							if app.useProxy.Get() {
-								return "已启用（点击关闭）"
-							}
-							return "已停用（点击启用）"
-						}).OnClick(func() { app.setUseProxy(!app.useProxy.Get()) })
-					})
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.TextInput(app.externalPlayer).Placeholder("外部播放器（如 IINA / mpv / vlc，留空用系统默认）").Style(s.Grow(1))
-						ui.Button("保存").OnClick(func() { app.saveExternalPlayer() })
-					})
-				})
-
-				// Aria2 config
-				card("Aria2 下载配置", "配置 Aria2 JSON-RPC 地址后可在播放页推送下载", func() {
-					ui.TextInput(app.aria2RPCURL).Placeholder("http://127.0.0.1:6800/jsonrpc").Style(s.Width(s.Fill))
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-						ui.TextInput(app.aria2Secret).Placeholder("RPC Secret（可选）").Style(s.Width(220))
-						ui.TextInput(app.aria2Dir).Placeholder("保存目录（可选）").Style(s.Grow(1))
-					})
-					ui.Row().Style(s.Gap(8)).Children(func() {
-						ui.Button("测试连接").OnClick(func() { app.testAria2Connection() })
-						ui.PrimaryButton("保存配置").OnClick(func() { app.saveAria2Settings() })
-					})
-					ui.Show(func() bool { return app.aria2Msg.Get() != "" }, func() {
-						ui.Text(app.aria2Msg).Style(s.FontSize(12.5), s.TextColor(s.Palette.Accent))
-					})
-				})
-
-				// Add single site
-				card("添加 CMS 片源", "支持 T1 (XML) 与 T2 (JSON) Apple CMS 接口", func() {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-						ui.TextInput(app.newSiteKey).Placeholder("Key（可选）").Style(s.Width(150))
-						ui.TextInput(app.newSiteName).Placeholder("站点名称").Style(s.Grow(1))
-						ui.TextInput(app.newSiteGroup).Placeholder("分组（如：综合、动漫）").Style(s.Width(170))
-					})
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-						ui.TextInput(app.newSiteAPI).Placeholder("https://.../api.php/provide/vod/").Style(s.Grow(1))
-						ui.PrimaryButton("添加片源").OnClick(func() { app.addSite() })
-					})
-					ui.Show(func() bool { return app.settingsMsg.Get() != "" }, func() {
-						ui.Text(app.settingsMsg).Style(s.FontSize(12.5), s.TextColor(s.Palette.Accent))
-					})
-				})
-
-				// Bulk JSON import
-				card("批量导入片源 JSON", "兼容 zyfun 导出格式或标准站点数组", func() {
-					ui.TextArea(app.importJSON).Placeholder(`[{"key":"lz","name":"量子资源","group":"综合","api":"https://...","active":true}]`).Style(s.Width(s.Fill), s.Height(80))
-					ui.Button("解析并导入 JSON").OnClick(func() { app.importSitesFromInput() })
-				})
-
-				// Remote subscription sync
-				card("远程订阅源同步", "填入远程 JSON 订阅链接一键拉取更新片源", func() {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-						ui.TextInput(app.subURL).Placeholder("https://example.com/sites.json").Style(s.Grow(1))
-						ui.PrimaryButton("拉取并同步").OnClick(func() { app.syncSubscription() })
-					})
-					ui.Show(func() bool { return app.subMsg.Get() != "" }, func() {
-						ui.Text(app.subMsg).Style(s.FontSize(12.5), s.TextColor(s.Palette.Accent))
-					})
-				})
-
-				// Backup & Restore
-				card("备份与恢复", "一键导出或恢复全部片源、收藏、历史与设置", func() {
-					ui.TextArea(app.backupJSON).Placeholder("点击「生成备份 JSON」或粘贴备份内容后恢复...").Style(s.Width(s.Fill), s.Height(80))
-					ui.Row().Style(s.Gap(8)).Children(func() {
-						ui.Button("生成备份 JSON").OnClick(func() { app.exportBackup() })
-						ui.PrimaryButton("从 JSON 恢复").OnClick(func() { app.importBackup() })
-					})
-					ui.Show(func() bool { return app.backupMsg.Get() != "" }, func() {
-						ui.Text(app.backupMsg).Style(s.FontSize(12.5), s.TextColor(s.Palette.Accent))
-					})
-				})
-
-				// Configured sites list with health check & one-click disable failed
-				card("已配置片源", "监测片源可用性、一键关闭失败源或单独管理", func() {
-					ui.Row().Style(s.Gap(8)).Children(func() {
-						ui.Button(func() string {
-							if app.siteChecking.Get() {
-								return "监测中..."
-							}
-							return "一键监测"
-						}).OnClick(func() { app.checkAllSites() })
-						ui.Button(func() string {
-							n := app.failedActiveSiteCount()
-							if n > 0 {
-								return fmt.Sprintf("关闭失败源 (%d)", n)
-							}
-							return "一键关闭失败源"
-						}).OnClick(func() { app.disableFailedSites() })
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.MaxWidth(880),
+				s.MarginX(s.AutoMargin),
+				s.Padding(20, 24, 36, 24),
+				s.Gap(16),
+			).Children(func() {
+				// 1. Appearance & Playback
+				lobeSectionCard(icSettings, "外观与播放", "自定义界面主题、去广告代理与外部播放器", nil, func() {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(10, 12),
+						s.Radius(9),
+						s.Background(colInsetBg),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Gap(12),
+					).Children(func() {
+						ui.Column().Style(s.Gap(2)).Children(func() {
+							ui.Text("界面外观").Style(s.FontSize(13.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
+							ui.Text("支持深色影院、浅色画廊或跟随系统").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+						})
+						ui.Segmented(app.appearanceIdx, "深色", "浅色", "自动").
+							Label("界面外观").
+							OnChange(func() {
+								app.applyAppearanceByIndex(app.appearanceIdx.Get())
+							})
 					})
 
-					ui.Dynamic(func() {
-						sites := app.sites.Get()
-						healthMap := app.siteHealth.Get()
-						if len(sites) == 0 {
-							ui.Text("尚未配置任何片源").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-							return
-						}
-						for i, st := range sites {
-							idx := i
-							site := st
-							res := healthMap[site.Key]
-							ui.Row().Style(s.Width(s.Fill), s.Padding(10), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Radius(8), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
-								ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
-									ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-										ui.Text(site.Name).Style(s.FontSize(13.5), s.FontWeight(s.Bold))
-										ui.Badge(site.Key)
-										if site.Group != "" {
-											ui.Badge(site.Group)
-										}
-										switch res.Status {
-										case cms.HealthChecking:
-											ui.Badge("检测中...")
-										case cms.HealthOK:
-											ui.Badge(fmt.Sprintf("正常 %dms", res.LatencyMS))
-										case cms.HealthFailed:
-											ui.Badge("失败")
-										}
-									})
-									ui.Text(site.API).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
-								})
-								ui.Row().Style(s.Gap(6)).Children(func() {
-									ui.Button("检测").OnClick(func() { app.checkSingleSite(site) })
-									ui.Button(func() string {
-										if site.Active {
-											return "已启用"
-										}
-										return "已关闭"
-									}).OnClick(func() { app.toggleSiteActive(site, idx) })
-									ui.Button("删除").OnClick(func() { app.deleteSite(site.Key) })
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(10, 12),
+						s.Radius(9),
+						s.Background(colInsetBg),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Gap(12),
+					).Children(func() {
+						ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+								ui.Text("本地 m3u8 去广告代理").Style(s.FontSize(13.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
+								ui.Dynamic(func() {
+									if app.useProxy.Get() {
+										lobeTag("运行中", tagSuccess)
+									} else {
+										lobeTag("已停用", tagNeutral)
+									}
 								})
 							})
-						}
+							ui.Text("自动剥离 #EXT-X-DISCONTINUITY 贴片广告并修复伪装图片头 TS 切片").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+						})
+						ui.Switch(app.useProxy, "启用本地代理").OnChange(func() {
+							app.setUseProxy(app.useProxy.Get())
+						})
+					})
+
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(10, 12),
+						s.Radius(9),
+						s.Background(colInsetBg),
+						s.Align(s.Center),
+						s.Gap(10),
+					).Children(func() {
+						ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
+							ui.Text("外部播放器").Style(s.FontSize(13.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
+							ui.Text("填写应用名或命令（如 IINA、mpv、vlc），留空使用系统默认").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+						})
+						ui.TextInput(app.externalPlayer).Placeholder("IINA / mpv / vlc").OnSubmit(func() {
+							app.saveExternalPlayer()
+						}).Style(s.Width(170))
+						lobeBtn(icCheck, "保存", btnOutline, func() { app.saveExternalPlayer() })
 					})
 				})
+
+				// 2. Aria2 Download Config
+				lobeSectionCard(icDownload, "Aria2 下载配置", "配置 Aria2 JSON-RPC 地址后，可在播放页一键推送下载", nil, func() {
+					ui.TextInput(app.aria2RPCURL).Placeholder("http://127.0.0.1:6800/jsonrpc").Style(s.Width(s.Fill))
+					ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+						ui.TextInput(app.aria2Secret).Placeholder("RPC 密钥 Secret（可选）").Style(s.Width(220))
+						ui.TextInput(app.aria2Dir).Placeholder("默认保存目录（可选）").Style(s.Grow(1))
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+						lobeBtn(icActivity, "测试连接", btnOutline, func() { app.testAria2Connection() })
+						lobeBtn(icCheck, "保存配置", btnPrimary, func() { app.saveAria2Settings() })
+					})
+					ui.Show(func() bool { return app.aria2Msg.Get() != "" }, func() {
+						ui.Row().Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(8), s.Background(colAccentSoft)).Children(func() {
+							ui.Text(app.aria2Msg).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Accent))
+						})
+					})
+				})
+
+				// 3. Add single CMS site
+				lobeSectionCard(icPlus, "添加 CMS 片源", "支持 T1 (XML) 与 T2 (JSON) 标准 Apple CMS 接口，可按分组管理", nil, func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+						ui.TextInput(app.newSiteKey).Placeholder("Key（可选）").Style(s.Width(150))
+						ui.TextInput(app.newSiteName).Placeholder("站点名称（如：量子资源）").Style(s.Grow(1))
+						ui.TextInput(app.newSiteGroup).Placeholder("分组（如：综合、动漫）").Style(s.Width(170))
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+						ui.TextInput(app.newSiteAPI).Placeholder("https://.../api.php/provide/vod/").OnSubmit(func() { app.addSite() }).Style(s.Grow(1))
+						lobeBtn(icPlus, "添加片源", btnPrimary, func() { app.addSite() })
+					})
+					ui.Show(func() bool { return app.settingsMsg.Get() != "" }, func() {
+						ui.Row().Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(8), s.Background(colAccentSoft)).Children(func() {
+							ui.Text(app.settingsMsg).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Accent))
+						})
+					})
+				})
+
+				// 4. Bulk JSON Import
+				lobeSectionCard(icBookmark, "批量导入片源 JSON", "兼容 zyfun 导出格式或标准站点对象数组", nil, func() {
+					ui.TextArea(app.importJSON).Placeholder(`[{"key":"lz","name":"量子资源","group":"综合","api":"https://...","active":true}]`).Style(s.Width(s.Fill), s.Height(88))
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+						lobeBtn(icCheck, "解析并导入 JSON", btnOutline, func() { app.importSitesFromInput() })
+					})
+				})
+
+				// 5. Remote Subscription Sync
+				lobeSectionCard(icRefresh, "远程订阅源同步", "填入远程片源 JSON 订阅链接，一键拉取并更新站点列表", nil, func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+						ui.TextInput(app.subURL).Placeholder("https://example.com/sites.json").OnSubmit(func() { app.syncSubscription() }).Style(s.Grow(1))
+						lobeBtn(icRefresh, "拉取并同步", btnPrimary, func() { app.syncSubscription() })
+					})
+					ui.Show(func() bool { return app.subMsg.Get() != "" }, func() {
+						ui.Row().Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(8), s.Background(colAccentSoft)).Children(func() {
+							ui.Text(app.subMsg).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Accent))
+						})
+					})
+				})
+
+				// 6. Backup & Restore
+				lobeSectionCard(icArchive, "备份与恢复", "一键导出或恢复全部片源、收藏、观看历史与设置", nil, func() {
+					ui.TextArea(app.backupJSON).Placeholder("点击「生成备份 JSON」导出完整数据，或粘贴备份 JSON 后点击「从 JSON 恢复」...").Style(s.Width(s.Fill), s.Height(88))
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+						lobeBtn(icDownload, "生成备份 JSON", btnOutline, func() { app.exportBackup() })
+						lobeBtn(icCheck, "从 JSON 恢复", btnPrimary, func() { app.importBackup() })
+					})
+					ui.Show(func() bool { return app.backupMsg.Get() != "" }, func() {
+						ui.Row().Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(8), s.Background(colAccentSoft)).Children(func() {
+							ui.Text(app.backupMsg).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Accent))
+						})
+					})
+				})
+
+				// 7. Configured Sites & Health Monitor
+				lobeSectionCard(
+					icFilm,
+					"已配置片源",
+					"监测片源可用性、一键关闭失败源，或单独管理每个站点",
+					func() {
+						lobeBtnDyn(
+							icActivity,
+							func() string {
+								if app.siteChecking.Get() {
+									return "监测中..."
+								}
+								return "一键监测"
+							},
+							func() btnVariant { return btnSubtle },
+							func() { app.checkAllSites() },
+						)
+						lobeBtnDyn(
+							icPower,
+							func() string {
+								n := app.failedActiveSiteCount()
+								if n > 0 {
+									return fmt.Sprintf("关闭失败源 (%d)", n)
+								}
+								return "关闭失败源"
+							},
+							func() btnVariant {
+								if app.failedActiveSiteCount() > 0 {
+									return btnDanger
+								}
+								return btnOutline
+							},
+							func() { app.disableFailedSites() },
+						)
+						ui.Dynamic(func() {
+							lobeTag(fmt.Sprintf("%d 个站点", len(app.sites.Get())), tagNeutral)
+						})
+					},
+					func() {
+						ui.Dynamic(func() {
+							sites := app.sites.Get()
+							healthMap := app.siteHealth.Get()
+							if len(sites) == 0 {
+								ui.Text("尚未配置任何 CMS 片源，请在上方添加或导入。").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+								return
+							}
+							ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+								for i, st := range sites {
+									idx := i
+									site := st
+									res := healthMap[site.Key]
+									dotColor := colFaint
+									if res.Status == cms.HealthFailed {
+										dotColor = s.Palette.Danger
+									} else if site.Active {
+										dotColor = s.Palette.Success
+									}
+
+									ui.Row().Style(
+										s.Width(s.Fill),
+										s.Padding(10, 12),
+										s.Radius(10),
+										s.Background(colInsetBg),
+										s.BorderWidth(1),
+										s.BorderColor(colLine),
+										s.Align(s.Center),
+										s.Gap(12),
+									).Children(func() {
+										ui.Box().Style(s.Width(8), s.Height(8), s.Radius(999), s.Background(dotColor))
+										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+											ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+												ui.Text(site.Name).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+												lobeTag(site.Key, tagOutline)
+												if site.Group != "" {
+													lobeTag(site.Group, tagAccent)
+												}
+												switch res.Status {
+												case cms.HealthChecking:
+													lobeTag("检测中...", tagNeutral)
+												case cms.HealthOK:
+													lobeTag(fmt.Sprintf("正常 %dms", res.LatencyMS), tagSuccess)
+												case cms.HealthFailed:
+													lobeTag("失败", tagDanger)
+												}
+											})
+											ui.Text(site.API).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.MaxLines(1), s.Ellipsis("…"))
+										})
+										lobeIconBtn(icRefresh, "检测 "+site.Name, 28, false, func() { app.checkSingleSite(site) })
+										ui.ButtonBase().Label("切换启用").OnClick(func() { app.toggleSiteActive(site, idx) }).Style(
+											s.Padding(4, 10),
+											s.Radius(999),
+											s.BorderWidth(1),
+											s.Cursor(s.CursorPointer),
+											s.Dynamic(func() s.Attr {
+												if site.Active {
+													return s.Of(s.Background(colSuccessSoft), s.BorderColor(s.Palette.Success))
+												}
+												return s.Of(s.Background(s.Palette.Surface), s.BorderColor(colLine))
+											}),
+										).Children(func() {
+											txt := "已关闭"
+											col := s.Palette.TextMuted
+											if site.Active {
+												txt = "已启用"
+												col = s.Palette.Success
+											}
+											ui.Text(txt).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(col))
+										})
+										lobeIconBtn(icTrash, "删除 "+site.Name, 28, false, func() { app.deleteSite(site.Key) })
+									})
+								}
+							})
+						})
+					},
+				)
 			})
 		})
 	})
+}
+
+func nonEmpty(vals ...string) []string {
+	var out []string
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func formatDurationMS(ms int64) string {
+	if ms <= 0 {
+		return "00:00"
+	}
+	sec := ms / 1000
+	h := sec / 3600
+	m := (sec % 3600) / 60
+	ss := sec % 60
+	if h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, m, ss)
+	}
+	return fmt.Sprintf("%02d:%02d", m, ss)
 }

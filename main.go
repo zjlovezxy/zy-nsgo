@@ -43,13 +43,22 @@ func main() {
 	app := newAppState(client, st, px)
 
 	mygo.App.WhenReady(func() {
+		app.applyAppearance(app.appearance.Get())
+		app.systemDark.Set(mygo.Theme.IsDark())
+		mygo.Theme.OnUpdated(func() {
+			app.post(func() {
+				app.systemDark.Set(mygo.Theme.IsDark())
+			})
+		})
+
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:     "ZyMyGo - 影视聚合播放器",
-			Width:     1280,
-			Height:    820,
-			MinWidth:  900,
-			MinHeight: 600,
-			Content:   ui.View(func() { RootView(app) }),
+			Title:         "ZyMyGo - 影视聚合播放器",
+			Width:         1320,
+			Height:        840,
+			MinWidth:      960,
+			MinHeight:     620,
+			TitleBarStyle: mygo.TitleBarHiddenInset,
+			Content:       ui.View(func() { RootView(app) }),
 		})
 		app.mainWin = win
 		win.OnClosed(func() {

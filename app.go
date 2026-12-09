@@ -31,13 +31,17 @@ type AppState struct {
 	playerWin *mygo.Window
 	tickStop  chan struct{}
 
-	cms    *cms.Client
-	aria2  *aria2.Client
-	store  *store.Store
-	proxy  *proxy.Server
-	player *player.Controller
+	cms     *cms.Client
+	aria2   *aria2.Client
+	store   *store.Store
+	proxy   *proxy.Server
+	player  *player.Controller
+	posters *PosterCache
 
-	tab *ui.Signal[string]
+	tab           *ui.Signal[string]
+	appearance    *ui.Signal[string]
+	appearanceIdx *ui.Signal[int]
+	systemDark    *ui.Signal[bool]
 
 	sites           *ui.Signal[[]cms.Site]
 	selectedSiteKey *ui.Signal[string]
@@ -70,6 +74,11 @@ type AppState struct {
 	playerPanelOpen   *ui.Signal[bool]
 	playerSideTab     *ui.Signal[string]
 	playerAlwaysOnTop *ui.Signal[bool]
+	playerSeekSec     *ui.Signal[float64]
+	playerVolPct      *ui.Signal[float64]
+	playerRateLabel   *ui.Signal[string]
+	skipIntroLabel    *ui.Signal[string]
+	skipOutroLabel    *ui.Signal[string]
 	downloadMsg       *ui.Signal[string]
 	downloadMsgSeq    uint64
 
@@ -105,6 +114,10 @@ func newAppState(client *cms.Client, st *store.Store, px *proxy.Server) *AppStat
 	if v, err := st.GetSetting("use_proxy"); err == nil && v == "false" {
 		useProxy = false
 	}
+	appearance := appearanceDark
+	if v, err := st.GetSetting("appearance"); err == nil && (v == appearanceDark || v == appearanceLight || v == appearanceSystem) {
+		appearance = v
+	}
 	aria2RPCURL := aria2.DefaultRPCURL
 	if v, err := st.GetSetting("aria2_rpc_url"); err == nil && strings.TrimSpace(v) != "" {
 		aria2RPCURL = v
@@ -114,13 +127,22 @@ func newAppState(client *cms.Client, st *store.Store, px *proxy.Server) *AppStat
 	subURL, _ := st.GetSetting("sub_url")
 	externalPlayer, _ := st.GetSetting("external_player")
 
+	ctrl := player.NewController(st, px)
+	volPct := ctrl.Volume.Get() * 100.0
+	if ctrl.Muted.Get() {
+		volPct = 0
+	}
+
 	a := &AppState{
 		cms:                client,
 		aria2:              aria2.NewClient(),
 		store:              st,
 		proxy:              px,
-		player:             player.NewController(st, px),
+		player:             ctrl,
 		tab:                ui.NewSignal(tabBrowse),
+		appearance:         ui.NewSignal(appearance),
+		appearanceIdx:      ui.NewSignal(appearanceToIdx(appearance)),
+		systemDark:         ui.NewSignal(true),
 		sites:              ui.NewSignalFunc[[]cms.Site](nil, nil),
 		selectedSiteKey:    ui.NewSignal(""),
 		useProxy:           ui.NewSignal(useProxy),
@@ -148,6 +170,11 @@ func newAppState(client *cms.Client, st *store.Store, px *proxy.Server) *AppStat
 		playerPanelOpen:    ui.NewSignal(true),
 		playerSideTab:      ui.NewSignal("episodes"),
 		playerAlwaysOnTop:  ui.NewSignal(false),
+		playerSeekSec:      ui.NewSignal(0.0),
+		playerVolPct:       ui.NewSignal(volPct),
+		playerRateLabel:    ui.NewSignal("1.0x"),
+		skipIntroLabel:     ui.NewSignal(skipLabelFromSeconds(ctrl.SkipIntroSec.Get())),
+		skipOutroLabel:     ui.NewSignal(skipLabelFromSeconds(ctrl.SkipOutroSec.Get())),
 		downloadMsg:        ui.NewSignal(""),
 		newSiteKey:         ui.NewSignal(""),
 		newSiteName:        ui.NewSignal(""),
@@ -170,6 +197,7 @@ func newAppState(client *cms.Client, st *store.Store, px *proxy.Server) *AppStat
 		siteChecking:       ui.NewSignal(false),
 		siteHealth:         ui.NewSignalFunc[map[string]cms.SiteCheckResult](map[string]cms.SiteCheckResult{}, nil),
 	}
+	a.posters = NewPosterCache(a.post, 180)
 
 	a.player.OnEpisodeEnd = func() {
 		a.post(func() {
@@ -386,12 +414,13 @@ func (a *AppState) ensurePlayerWindow(title string) {
 		winTitle = title + " - ZyMyGo"
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:     winTitle,
-		Width:     1120,
-		Height:    700,
-		MinWidth:  720,
-		MinHeight: 460,
-		Content:   ui.View(func() { detailPlayerView(a) }),
+		Title:         winTitle,
+		Width:         1140,
+		Height:        720,
+		MinWidth:      740,
+		MinHeight:     480,
+		TitleBarStyle: mygo.TitleBarHiddenInset,
+		Content:       ui.View(func() { detailPlayerView(a) }),
 	})
 	a.playerWin = win
 	a.startPlayerTicker()
