@@ -27,12 +27,29 @@
     { "id": "movie", "title": "电影", "kind": "grid" },
     { "id": "series", "title": "剧集", "kind": "grid" },
     { "id": "anime", "title": "动漫", "kind": "grid" },
-    { "id": "variety", "title": "综艺", "kind": "grid" }
+    { "id": "variety", "title": "综艺", "kind": "grid" },
+    { "id": "short", "title": "短剧", "kind": "grid" }
   ],
   "routes": [
     { "id": "auto", "name": "智能优选", "providerId": "" }
   ],
   "catalogFilters": [
+    {
+      "key": "site",
+      "label": "资源站",
+      "options": [
+        { "value": "", "label": "当前站点" },
+        { "value": "all", "label": "全部聚合" },
+        { "value": "1", "label": "第 1 站" },
+        { "value": "2", "label": "第 2 站" },
+        { "value": "3", "label": "第 3 站" },
+        { "value": "4", "label": "第 4 站" },
+        { "value": "5", "label": "第 5 站" },
+        { "value": "6", "label": "第 6 站" },
+        { "value": "7", "label": "第 7 站" },
+        { "value": "8", "label": "第 8 站" }
+      ]
+    },
     {
       "key": "kind",
       "label": "分类",
@@ -40,8 +57,40 @@
         { "value": "", "label": "全部" },
         { "value": "movie", "label": "电影" },
         { "value": "series", "label": "剧集" },
+        { "value": "cn_drama", "label": "国产剧" },
+        { "value": "us_drama", "label": "欧美剧" },
+        { "value": "kr_drama", "label": "日韩剧" },
         { "value": "anime", "label": "动漫" },
-        { "value": "variety", "label": "综艺" }
+        { "value": "variety", "label": "综艺" },
+        { "value": "short_drama", "label": "短剧" },
+        { "value": "doc", "label": "纪录片" }
+      ]
+    },
+    {
+      "key": "area",
+      "label": "地区",
+      "options": [
+        { "value": "", "label": "全部地区" },
+        { "value": "大陆", "label": "中国大陆" },
+        { "value": "香港", "label": "中国香港" },
+        { "value": "台湾", "label": "中国台湾" },
+        { "value": "美国", "label": "美国" },
+        { "value": "韩国", "label": "韩国" },
+        { "value": "日本", "label": "日本" },
+        { "value": "泰国", "label": "泰国" }
+      ]
+    },
+    {
+      "key": "year",
+      "label": "年份",
+      "options": [
+        { "value": "", "label": "全部年份" },
+        { "value": "2026", "label": "2026" },
+        { "value": "2025", "label": "2025" },
+        { "value": "2024", "label": "2024" },
+        { "value": "2023", "label": "2023" },
+        { "value": "2022", "label": "2022" },
+        { "value": "2021", "label": "2021" }
       ]
     },
     {

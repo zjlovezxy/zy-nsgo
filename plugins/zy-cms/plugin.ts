@@ -173,6 +173,24 @@ interface CmsPage {
 }
 
 const KV_SITES_KEY = "cms_sites_v1";
+const KV_ACTIVE_SITE_KEY = "cms_active_site_v1";
+
+function getActiveSiteKey(): string {
+  return trimStr(host.kvGet(KV_ACTIVE_SITE_KEY));
+}
+
+function setActiveSiteKey(key: string): void {
+  host.kvSet(KV_ACTIVE_SITE_KEY, trimStr(key));
+}
+
+function resolveActiveSite(sites: CmsSite[]): CmsSite {
+  const activeKey = getActiveSiteKey();
+  if (activeKey) {
+    const found = sites.find((s) => s.key === activeKey);
+    if (found) return found;
+  }
+  return sites[0];
+}
 
 function trimStr(v: unknown): string {
   return typeof v === "string" ? v.trim() : v == null ? "" : String(v).trim();
@@ -379,6 +397,28 @@ function decodeEpisodeToken(token: string): { siteKey: string; vodId: string; ep
   };
 }
 
+function selectSiteByQuery(raw: string): CmsSite {
+  const q = trimStr(raw).toLowerCase();
+  const sites = loadSites();
+  if (sites.length === 0) {
+    throw new Error("zycms: 尚未导入任何资源站");
+  }
+  const idx = parseInt(q, 10);
+  if (Number.isFinite(idx) && idx >= 1 && idx <= sites.length) {
+    const target = sites[idx - 1];
+    setActiveSiteKey(target.key);
+    return target;
+  }
+  const matched = sites.find(
+    (s) => s.key.toLowerCase() === q || s.name.toLowerCase().includes(q) || s.api.toLowerCase().includes(q),
+  );
+  if (!matched) {
+    throw new Error(`zycms: 未找到匹配 "${raw}" 的资源站`);
+  }
+  setActiveSiteKey(matched.key);
+  return matched;
+}
+
 function findSite(siteKey: string): CmsSite {
   const sites = loadSites();
   if (sites.length === 0) {
@@ -386,8 +426,8 @@ function findSite(siteKey: string): CmsSite {
       "zycms: 未配置片源。请在搜索框输入 addsite:https://你的采集站/api.php/provide/vod 添加片源",
     );
   }
-  if (!siteKey) return sites[0];
-  return sites.find((s) => s.key === siteKey) || sites[0];
+  if (!siteKey) return resolveActiveSite(sites);
+  return sites.find((s) => s.key === siteKey) || resolveActiveSite(sites);
 }
 
 function buildApiUrl(base: string, params: Record<string, string>): string {
@@ -606,7 +646,23 @@ export async function homeFeed(_cursor: string): Promise<HomeFeed> {
     };
   }
   const sections: FeedSection[] = [];
-  for (const site of sites.slice(0, 3)) {
+  const active = resolveActiveSite(sites);
+  sections.push({
+    id: "sites_switcher",
+    type: "shelf",
+    title: `已导入资源站（当前：${active.name}）`,
+    subtitle: "点开任意站点卡片即可切换为当前默认片源，或在分类页筛选栏选择第 1~8 站",
+    cards: sites.map((s, idx) => ({
+      id: `zycms::__site__::${s.key}`,
+      title: `${s.key === active.key ? "✓ " : ""}${idx + 1}. ${s.name}`,
+      remarks: s.key === active.key ? "当前使用中" : "点击切换",
+      description: `API: ${s.api}`,
+      playable: false,
+    })),
+  });
+
+  const ordered = [active, ...sites.filter((s) => s.key !== active.key)];
+  for (const site of ordered.slice(0, 3)) {
     try {
       const page = await fetchCms(site, { ac: "detail", pg: "1" });
       sections.push({
@@ -631,13 +687,24 @@ export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
     return { cards: [], page: 1, has_more: false };
   }
 
+  if (lowerQuery.startsWith("usesite:")) {
+    const chosen = selectSiteByQuery(rawQuery.slice("usesite:".length));
+    const page = await fetchCms(chosen, { ac: "detail", pg: "1" });
+    return {
+      cards: page.list.map((v) => toCard(chosen, v)),
+      page: page.page,
+      has_more: page.page < page.pageCount,
+    };
+  }
+
   if (lowerQuery === "listsites") {
     const sites = loadSites();
+    const active = resolveActiveSite(sites);
     return {
-      cards: sites.map((s) => ({
-        id: encodeVariantId(s.key, "0"),
-        title: s.name,
-        remarks: s.api,
+      cards: sites.map((s, idx) => ({
+        id: `zycms::__site__::${s.key}`,
+        title: `${s.key === active.key ? "✓ " : ""}${idx + 1}. ${s.name}`,
+        remarks: s.key === active.key ? "当前使用中" : "点击切换",
         description: `站点 Key: ${s.key} | API: ${s.api}`,
         playable: false,
       })),
@@ -697,29 +764,60 @@ export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
     return { cards, page: pg, has_more: hasMore };
   }
 
-  const site = sites[0];
-  const params: Record<string, string> = { ac: "detail", pg: String(pg) };
+  const siteFilter = trimStr(q?.filters?.site);
   const kind = trimStr(q?.kind || q?.filters?.kind);
-  if (kind) {
-    const listPage = await fetchCms(site, { ac: "list", pg: "1" });
-    const keywordMap: Record<string, string[]> = {
-      movie: ["电影", "动作", "喜剧", "科幻", "爱情"],
-      series: ["剧", "连续剧", "国产", "美剧", "韩剧"],
-      anime: ["动漫", "动画", "番剧"],
-      variety: ["综艺", "真人秀"],
-    };
-    const keys = keywordMap[kind] || [kind];
-    const matched = listPage.classes.find((c) => keys.some((k) => c.name.includes(k)));
-    if (matched) {
-      params.t = matched.id;
+  const area = trimStr(q?.area || q?.filters?.area);
+  const year = trimStr(q?.year || q?.filters?.year);
+
+  const keywordMap: Record<string, string[]> = {
+    movie: ["电影", "动作", "喜剧", "科幻", "爱情", "恐怖"],
+    series: ["剧", "连续剧", "国产", "美剧", "韩剧", "港剧"],
+    cn_drama: ["国产", "内地", "大陆剧"],
+    us_drama: ["欧美", "美剧", "英剧"],
+    kr_drama: ["韩剧", "日剧", "日韩"],
+    anime: ["动漫", "动画", "番剧"],
+    variety: ["综艺", "真人秀"],
+    short: ["短剧"],
+    short_drama: ["短剧"],
+    doc: ["纪录", "记录"],
+  };
+
+  let targetSites: CmsSite[] = [resolveActiveSite(sites)];
+  if (siteFilter === "all") {
+    targetSites = sites.slice(0, 5);
+  } else if (siteFilter) {
+    const idx = parseInt(siteFilter, 10);
+    if (Number.isFinite(idx) && idx >= 1 && idx <= sites.length) {
+      targetSites = [sites[idx - 1]];
+      setActiveSiteKey(sites[idx - 1].key);
     }
   }
-  const page = await fetchCms(site, params);
-  return {
-    cards: page.list.map((v) => toCard(site, v)),
-    page: page.page,
-    has_more: page.page < page.pageCount,
-  };
+
+  const cards: CatalogCard[] = [];
+  let hasMore = false;
+  for (const site of targetSites) {
+    try {
+      const params: Record<string, string> = { ac: "detail", pg: String(pg) };
+      if (kind) {
+        const listPage = await fetchCms(site, { ac: "list", pg: "1" });
+        const keys = keywordMap[kind] || [kind];
+        const matched = listPage.classes.find((c) => keys.some((k) => c.name.includes(k)));
+        if (matched) {
+          params.t = matched.id;
+        }
+      }
+      const page = await fetchCms(site, params);
+      for (const v of page.list) {
+        if (area && v.area && !v.area.includes(area)) continue;
+        if (year && v.year && String(v.year) !== year) continue;
+        cards.push(toCard(site, v));
+      }
+      if (page.page < page.pageCount) hasMore = true;
+    } catch {
+      // skip failing site when aggregating
+    }
+  }
+  return { cards, page: pg, has_more: hasMore };
 }
 
 export async function suggest(prefix: string): Promise<Suggestion[]> {
@@ -741,6 +839,25 @@ export async function suggest(prefix: string): Promise<Suggestion[]> {
 }
 
 export async function detail(variantID: string): Promise<WorkDetail> {
+  if (variantID.startsWith("zycms::__site__::")) {
+    const key = variantID.slice("zycms::__site__::".length);
+    const sites = loadSites();
+    const target = sites.find((s) => s.key === key) || resolveActiveSite(sites);
+    setActiveSiteKey(target.key);
+    const page = await fetchCms(target, { ac: "detail", pg: "1" });
+    const first = page.list[0];
+    return {
+      card: {
+        id: variantID,
+        title: `已切换至：${target.name}`,
+        remarks: `共 ${page.total || page.list.length} 条资源`,
+        poster_url: first?.pic || undefined,
+        description: `当前默认资源站已切换为「${target.name}」(${target.api})。返回首页或分类页即可浏览该站片库。`,
+        playable: false,
+      },
+      description: `当前默认资源站已切换为「${target.name}」(${target.api})。`,
+    };
+  }
   const { site, vod, sources } = await loadDetailSources(variantID);
   const maxEp = sources.reduce((m, s) => Math.max(m, s.episodes.length), 0);
   return {
