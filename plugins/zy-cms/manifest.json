@@ -1,0 +1,61 @@
+{
+  "id": "zycms",
+  "version": "0.1.0",
+  "name": "ZyCMS",
+  "label": "ZyCMS 影视",
+  "aliases": ["zy", "zycms", "zynsgo", "zymv", "zy-mygo"],
+  "group": "vod_drama",
+  "accentColor": "#3B82F6",
+  "entry": "plugin.ts",
+  "icon": "icon.svg",
+  "iconPng": "icon.png",
+  "searchHint": "输入片名搜索，或输入 addsite:https://站源/api.php/provide/vod 添加片源…",
+  "network": {
+    "baseUrl": "",
+    "proxyPolicy": "system",
+    "allowedHosts": ["*"]
+  },
+  "capabilities": [
+    "home",
+    "catalog",
+    "detail",
+    "search",
+    "suggest"
+  ],
+  "channels": [
+    { "id": "home", "title": "推荐", "kind": "shelves" },
+    { "id": "movie", "title": "电影", "kind": "grid" },
+    { "id": "series", "title": "剧集", "kind": "grid" },
+    { "id": "anime", "title": "动漫", "kind": "grid" },
+    { "id": "variety", "title": "综艺", "kind": "grid" }
+  ],
+  "routes": [
+    { "id": "auto", "name": "智能优选", "providerId": "" }
+  ],
+  "catalogFilters": [
+    {
+      "key": "kind",
+      "label": "分类",
+      "options": [
+        { "value": "", "label": "全部" },
+        { "value": "movie", "label": "电影" },
+        { "value": "series", "label": "剧集" },
+        { "value": "anime", "label": "动漫" },
+        { "value": "variety", "label": "综艺" }
+      ]
+    },
+    {
+      "key": "sort",
+      "label": "排序",
+      "options": [
+        { "value": "updated_desc", "label": "最新更新" }
+      ]
+    }
+  ],
+  "open": {
+    "urlHosts": [],
+    "idPattern": "^zycms::(.+)$",
+    "idQueryParams": ["id", "vod_id"],
+    "searchQueryParams": ["wd", "q", "query"]
+  }
+}
