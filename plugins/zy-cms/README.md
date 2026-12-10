@@ -12,9 +12,12 @@ mydouyin plugin install ./plugins/zy-cms
 mydouyin plugin verify zycms --probe
 ```
 
-## 添加与使用片源
+## 添加与一键批量导入片源
 
-出于合规考虑，插件不内置任何第三方采集站地址。安装后：
-1. 在 MyDouyin 中切换到 **「ZyCMS 影视」**（归属「影视剧集」分组，`⌘4` / `Ctrl+4`）。
-2. 在搜索框输入 `addsite:https://你的采集站/api.php/provide/vod` 即可保存该站点并立即加载片库。
-3. 支持添加多个站点，搜索时自动跨站聚合，播放页自动解析多线路并支持切线与连续选集播放。
+出于合规考虑，插件不内置任何第三方采集站地址。安装后在 MyDouyin 中按 `⌘4` / `Ctrl+4` 切到 **「ZyCMS 影视」**，在搜索框直接输入以下任意格式即可一键导入并保存：
+
+1. **单个站点**：`addsite:https://你的采集站/api.php/provide/vod`（或直接粘贴完整采集 API URL）。
+2. **远程订阅一键同步**：`sub:https://你的订阅地址/sites.json`（或直接粘贴 `.json` 订阅直链）。
+3. **批量粘贴站点 JSON**：直接粘贴站点 JSON（兼容 `zy-nsgo` 导出数组 `[{"name","api"}]`、`{"sites":[...]}`、`{"api_site":{...}}`）。
+4. **批量粘贴多个 URL**：用空格、逗号或换行分隔多个采集站 API 地址。
+5. **片源管理命令**：输入 `listsites` 查看已导入站点，输入 `clearsites` 清空全部片源。

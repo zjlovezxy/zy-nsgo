@@ -235,6 +235,51 @@ function safeHost(rawUrl: string): string {
   return m ? m[1] : rawUrl;
 }
 
+function extractSitesFromJson(parsed: any): CmsSite[] {
+  const out: CmsSite[] = [];
+  const pushItem = (item: any, fallbackKey?: string) => {
+    const api = trimStr(item?.api || item?.url || item?.apiUrl);
+    if (!/^https?:\/\//i.test(api)) return;
+    const key = trimStr(item?.key || fallbackKey) || host.md5Hex(api).slice(0, 8);
+    const name = trimStr(item?.name || item?.title) || safeHost(api);
+    out.push({ key, name, api });
+  };
+
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) pushItem(item);
+    return out;
+  }
+  if (parsed && typeof parsed === "object") {
+    if (Array.isArray(parsed.sites)) {
+      for (const item of parsed.sites) pushItem(item);
+      return out;
+    }
+    if (parsed.api_site && typeof parsed.api_site === "object") {
+      for (const [k, v] of Object.entries(parsed.api_site)) {
+        pushItem(v, k);
+      }
+      return out;
+    }
+    if (parsed.api || parsed.url || parsed.apiUrl) {
+      pushItem(parsed);
+      return out;
+    }
+  }
+  return out;
+}
+
+function mergeSites(incoming: CmsSite[]): CmsSite[] {
+  const existing = loadSites();
+  const byApi = new Map<string, CmsSite>();
+  for (const s of existing) byApi.set(s.api, s);
+  for (const s of incoming) {
+    byApi.set(s.api, s);
+  }
+  const merged = Array.from(byApi.values());
+  saveSites(merged);
+  return merged;
+}
+
 function addOrSelectSite(rawInput: string): CmsSite {
   let api = trimStr(rawInput);
   if (api.toLowerCase().startsWith("addsite:")) {
@@ -249,6 +294,58 @@ function addOrSelectSite(rawInput: string): CmsSite {
   sites.unshift(site);
   saveSites(sites);
   return site;
+}
+
+async function batchImportSites(rawInput: string): Promise<{ added: CmsSite[]; total: number }> {
+  const s = trimStr(rawInput);
+  if (!s) {
+    throw new Error("zycms: empty import input");
+  }
+
+  // 1. 远程订阅 JSON: sub:https://... 或以 .json 结尾的 URL
+  if (s.toLowerCase().startsWith("sub:") || /^https?:\/\/\S+\.json(\?\S*)?$/i.test(s)) {
+    const subUrl = s.toLowerCase().startsWith("sub:") ? s.slice(4).trim() : s;
+    const res = await fetch(subUrl, { headers: { Accept: "application/json, text/plain, */*" } });
+    if (!res.ok) {
+      throw new Error(`zycms: subscription HTTP ${res.status}`);
+    }
+    const text = await res.text();
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, "").trim());
+    const extracted = extractSitesFromJson(parsed);
+    if (extracted.length === 0) {
+      throw new Error("zycms: no valid CMS sites found in subscription JSON");
+    }
+    const total = mergeSites(extracted);
+    return { added: extracted, total: total.length };
+  }
+
+  // 2. 直接粘贴 JSON（数组 / {sites:[...]} / {api_site:{...}}）
+  if (s.startsWith("[") || s.startsWith("{")) {
+    const parsed = JSON.parse(s);
+    const extracted = extractSitesFromJson(parsed);
+    if (extracted.length === 0) {
+      throw new Error("zycms: no valid CMS sites found in JSON");
+    }
+    const total = mergeSites(extracted);
+    return { added: extracted, total: total.length };
+  }
+
+  // 3. 多行 / 逗号 / 空格分隔的多个 URL
+  const urls = s
+    .split(/[\s,，;；]+/)
+    .map((u) => u.trim())
+    .filter((u) => /^https?:\/\//i.test(u));
+  if (urls.length > 0) {
+    const extracted: CmsSite[] = urls.map((api) => ({
+      key: host.md5Hex(api).slice(0, 8),
+      name: safeHost(api),
+      api,
+    }));
+    const total = mergeSites(extracted);
+    return { added: extracted, total: total.length };
+  }
+
+  throw new Error("zycms: unrecognized batch import format");
 }
 
 function encodeVariantId(siteKey: string, vodId: string): string {
@@ -527,7 +624,47 @@ export async function homeFeed(_cursor: string): Promise<HomeFeed> {
 
 export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
   const rawQuery = trimStr(q?.query);
-  if (rawQuery.toLowerCase().startsWith("addsite:") || /^https?:\/\/.+\/provide\/vod/i.test(rawQuery)) {
+  const lowerQuery = rawQuery.toLowerCase();
+
+  if (lowerQuery === "clearsites") {
+    saveSites([]);
+    return { cards: [], page: 1, has_more: false };
+  }
+
+  if (lowerQuery === "listsites") {
+    const sites = loadSites();
+    return {
+      cards: sites.map((s) => ({
+        id: encodeVariantId(s.key, "0"),
+        title: s.name,
+        remarks: s.api,
+        description: `站点 Key: ${s.key} | API: ${s.api}`,
+        playable: false,
+      })),
+      page: 1,
+      has_more: false,
+    };
+  }
+
+  // 一键批量导入：JSON / sub:订阅URL / 多URL
+  if (
+    lowerQuery.startsWith("sub:") ||
+    rawQuery.startsWith("[") ||
+    rawQuery.startsWith("{") ||
+    /^https?:\/\/\S+\.json(\?\S*)?$/i.test(rawQuery) ||
+    (rawQuery.includes("http") && /[\s,，;；]/.test(rawQuery))
+  ) {
+    const { added } = await batchImportSites(rawQuery);
+    const first = added[0];
+    const page = await fetchCms(first, { ac: "detail", pg: "1" });
+    return {
+      cards: page.list.map((v) => toCard(first, v)),
+      page: page.page,
+      has_more: page.page < page.pageCount,
+    };
+  }
+
+  if (lowerQuery.startsWith("addsite:") || /^https?:\/\/.+\/provide\/vod/i.test(rawQuery)) {
     const added = addOrSelectSite(rawQuery);
     const page = await fetchCms(added, { ac: "detail", pg: "1" });
     return {

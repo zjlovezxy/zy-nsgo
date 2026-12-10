@@ -9,7 +9,7 @@
   "entry": "plugin.ts",
   "icon": "icon.svg",
   "iconPng": "icon.png",
-  "searchHint": "输入片名搜索，或输入 addsite:https://站源/api.php/provide/vod 添加片源…",
+  "searchHint": "搜片名，或粘贴站点JSON / sub:订阅URL / addsite:采集站URL 一键导入…",
   "network": {
     "baseUrl": "",
     "proxyPolicy": "system",
