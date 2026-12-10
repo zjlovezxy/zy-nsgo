@@ -256,6 +256,10 @@ function safeHost(rawUrl: string): string {
 function extractSitesFromJson(parsed: any): CmsSite[] {
   const out: CmsSite[] = [];
   const pushItem = (item: any, fallbackKey?: string) => {
+    // 兼容 TVBox 格式：若显式指定了 type，仅收录 CMS (type 0 XML / type 1 JSON) 站点，跳过安卓 Jar (type 3)
+    if (item && typeof item.type === "number" && item.type !== 0 && item.type !== 1) {
+      return;
+    }
     const api = trimStr(item?.api || item?.url || item?.apiUrl);
     if (!/^https?:\/\//i.test(api)) return;
     const key = trimStr(item?.key || fallbackKey) || host.md5Hex(api).slice(0, 8);
@@ -320,10 +324,18 @@ async function batchImportSites(rawInput: string): Promise<{ added: CmsSite[]; t
     throw new Error("zycms: empty import input");
   }
 
-  // 1. 远程订阅 JSON: sub:https://... 或以 .json 结尾的 URL
+  // 1. 远程订阅 JSON: sub:https://... 或以 .json 结尾的 URL（优先 okhttp/3.15 协商，失败回退默认 UA）
   if (s.toLowerCase().startsWith("sub:") || /^https?:\/\/\S+\.json(\?\S*)?$/i.test(s)) {
     const subUrl = s.toLowerCase().startsWith("sub:") ? s.slice(4).trim() : s;
-    const res = await fetch(subUrl, { headers: { Accept: "application/json, text/plain, */*" } });
+    let res = await fetch(subUrl, {
+      headers: {
+        "User-Agent": "okhttp/3.15",
+        Accept: "application/json, text/plain, */*",
+      },
+    });
+    if (!res.ok) {
+      res = await fetch(subUrl, { headers: { Accept: "application/json, text/plain, */*" } });
+    }
     if (!res.ok) {
       throw new Error(`zycms: subscription HTTP ${res.status}`);
     }
@@ -651,7 +663,7 @@ export async function homeFeed(_cursor: string): Promise<HomeFeed> {
     id: "sites_switcher",
     type: "shelf",
     title: `已导入资源站（当前：${active.name}）`,
-    subtitle: "点开任意站点卡片即可切换为当前默认片源，或在分类页筛选栏选择第 1~8 站",
+    subtitle: "点开任意站点卡片即可切换默认片源；下方货架会按当前源的原生分类自动生成",
     cards: sites.map((s, idx) => ({
       id: `zycms::__site__::${s.key}`,
       title: `${s.key === active.key ? "✓ " : ""}${idx + 1}. ${s.name}`,
@@ -661,18 +673,56 @@ export async function homeFeed(_cursor: string): Promise<HomeFeed> {
     })),
   });
 
-  const ordered = [active, ...sites.filter((s) => s.key !== active.key)];
-  for (const site of ordered.slice(0, 3)) {
-    try {
-      const page = await fetchCms(site, { ac: "detail", pg: "1" });
+  // 1. 拉取当前源的最新更新 + 原生分类列表（ac=list）
+  try {
+    const [latestPage, listPage] = await Promise.all([
+      fetchCms(active, { ac: "detail", pg: "1" }),
+      fetchCms(active, { ac: "list", pg: "1" }).catch(() => null),
+    ]);
+    if (latestPage.list.length > 0) {
       sections.push({
-        id: `site_${site.key}`,
+        id: `site_${active.key}_latest`,
         type: "shelf",
-        title: `${site.name} · 最新更新`,
-        cards: page.list.slice(0, 12).map((v) => toCard(site, v)),
+        title: `${active.name} · 最新更新`,
+        cards: latestPage.list.slice(0, 12).map((v) => toCard(active, v)),
       });
-    } catch {
-      // skip unreachable site on home feed
+    }
+
+    // 2. 按当前源的原生分类自动并发生成分类货架（最多取前 8 个有效分类）
+    const classes = (listPage?.classes || latestPage.classes || []).filter((c) => c.id && c.name);
+    if (classes.length > 0) {
+      const topClasses = classes.slice(0, 8);
+      const classPages = await Promise.all(
+        topClasses.map((cls) =>
+          fetchCms(active, { ac: "detail", t: cls.id, pg: "1" })
+            .then((p) => ({ cls, page: p }))
+            .catch(() => null),
+        ),
+      );
+      for (const item of classPages) {
+        if (!item || item.page.list.length === 0) continue;
+        sections.push({
+          id: `site_${active.key}_cls_${item.cls.id}`,
+          type: "shelf",
+          title: `${active.name} · ${item.cls.name}`,
+          cards: item.page.list.slice(0, 12).map((v) => toCard(active, v)),
+        });
+      }
+    }
+  } catch {
+    // 当前源不可用时回退展示其他可用源
+    for (const site of sites.filter((s) => s.key !== active.key).slice(0, 2)) {
+      try {
+        const page = await fetchCms(site, { ac: "detail", pg: "1" });
+        sections.push({
+          id: `site_${site.key}`,
+          type: "shelf",
+          title: `${site.name} · 最新更新`,
+          cards: page.list.slice(0, 12).map((v) => toCard(site, v)),
+        });
+      } catch {
+        // skip
+      }
     }
   }
   return { sections, has_more: false };
@@ -748,18 +798,24 @@ export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
 
   const pg = q?.page && q.page > 0 ? q.page : 1;
   if (rawQuery) {
+    // 并发全网搜片（同时查询最多 8 个已导入站点）
+    const results = await Promise.all(
+      sites.slice(0, 8).map((site) =>
+        fetchCms(site, { ac: "detail", wd: rawQuery, pg: String(pg) })
+          .then((res) => ({ site, res }))
+          .catch(() => null),
+      ),
+    );
     const cards: CatalogCard[] = [];
     let hasMore = false;
-    for (const site of sites.slice(0, 5)) {
-      try {
-        const res = await fetchCms(site, { ac: "detail", wd: rawQuery, pg: String(pg) });
-        for (const v of res.list) {
-          cards.push(toCard(site, v));
-        }
-        if (res.page < res.pageCount) hasMore = true;
-      } catch {
-        // continue other sites
+    for (const item of results) {
+      if (!item) continue;
+      for (const v of item.res.list) {
+        const card = toCard(item.site, v);
+        card.remarks = [item.site.name, card.remarks].filter(Boolean).join(" · ");
+        cards.push(card);
       }
+      if (item.res.page < item.res.pageCount) hasMore = true;
     }
     return { cards, page: pg, has_more: hasMore };
   }
