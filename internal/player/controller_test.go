@@ -1,9 +1,12 @@
 package player
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"zy-nsgo/internal/proxy"
 	"zy-nsgo/internal/store"
@@ -90,5 +93,110 @@ func TestParseSavedVolume(t *testing.T) {
 	}
 	if got := parseSavedVolume("-0.2"); got != 1.0 {
 		t.Fatalf("expected fallback 1.0 for negative, got %v", got)
+	}
+}
+
+func openMemoryStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open in-memory store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func failingOpener(err error) func(string) (*ui.VideoPlayer, error) {
+	return func(string) (*ui.VideoPlayer, error) { return nil, err }
+}
+
+func TestPlayErrorPath(t *testing.T) {
+	st := openMemoryStore(t)
+	wantErr := errors.New("no media framework")
+	var capturedURL string
+	c := NewController(st, nil, func(raw string) (*ui.VideoPlayer, error) {
+		capturedURL = raw
+		return nil, wantErr
+	})
+	err := c.Play(PlayRequest{SiteKey: "s1", VodID: "v1", URL: "https://cdn.example.com/a.mp4"})
+	if err == nil {
+		t.Fatal("expected Play to return the opener error")
+	}
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("expected wrapped opener error, got %v", err)
+	}
+	if capturedURL != "https://cdn.example.com/a.mp4" {
+		t.Fatalf("opener received %q", capturedURL)
+	}
+	snap := c.Snapshot()
+	if snap.HasPlayer || snap.Ready {
+		t.Fatal("expected no player after failed open")
+	}
+	if snap.Source != "https://cdn.example.com/a.mp4" {
+		t.Fatalf("expected source set to resolved URL, got %q", snap.Source)
+	}
+	if !strings.Contains(snap.Error, "no media framework") {
+		t.Fatalf("expected error message in snapshot, got %q", snap.Error)
+	}
+	if !snap.Paused {
+		t.Fatal("expected paused state after failed open")
+	}
+}
+
+func TestSyncFrameWithoutPlayerIsNoop(t *testing.T) {
+	c := NewController(nil, nil, failingOpener(errors.New("x")))
+	c.SyncFrame() // must not panic
+	snap := c.Snapshot()
+	if snap.HasPlayer {
+		t.Fatal("expected no player")
+	}
+}
+
+func TestSkipSettingsPersist(t *testing.T) {
+	st := openMemoryStore(t)
+	c := NewController(st, nil, failingOpener(errors.New("x")))
+	c.SetSkipIntro(12)
+	c.SetSkipOutro(-5) // clamped to 0
+	v, err := st.GetSetting("skip_intro_sec")
+	if err != nil || v != "12" {
+		t.Fatalf("expected persisted skip_intro_sec=12, got %q err=%v", v, err)
+	}
+	v, _ = st.GetSetting("skip_outro_sec")
+	if v != "0" {
+		t.Fatalf("expected persisted skip_outro_sec=0, got %q", v)
+	}
+	snap := c.Snapshot()
+	if snap.SkipIntroSec != 12 || snap.SkipOutroSec != 0 {
+		t.Fatalf("unexpected snapshot skips: %+v", snap)
+	}
+}
+
+func TestVolumeZeroBecomesMuted(t *testing.T) {
+	st := openMemoryStore(t)
+	c := NewController(st, nil, failingOpener(errors.New("x")))
+	c.SetVolume(0)
+	snap := c.Snapshot()
+	if !snap.Muted {
+		t.Fatal("expected muted after SetVolume(0)")
+	}
+	v, _ := st.GetSetting("player_muted")
+	if v != "true" {
+		t.Fatalf("expected persisted player_muted=true, got %q", v)
+	}
+	c.SetVolume(0.5)
+	snap = c.Snapshot()
+	if snap.Muted || snap.Volume != 0.5 {
+		t.Fatalf("expected unmuted 0.5 volume, got %+v", snap)
+	}
+}
+
+func TestCloseClearsState(t *testing.T) {
+	st := openMemoryStore(t)
+	c := NewController(st, nil, failingOpener(errors.New("x")))
+	_ = c.Play(PlayRequest{SiteKey: "s1", VodID: "v1", URL: "https://cdn.example.com/a.mp4"})
+	c.Close()
+	snap := c.Snapshot()
+	if snap.HasPlayer || snap.Source != "" || snap.Error != "" {
+		t.Fatalf("expected cleared snapshot after Close, got %+v", snap)
 	}
 }

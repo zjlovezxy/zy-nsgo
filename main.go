@@ -5,9 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nsgo-dev/nsgo"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"zy-nsgo/internal/cms"
 	"zy-nsgo/internal/proxy"
@@ -21,36 +20,40 @@ func main() {
 	}
 	defer px.Close()
 
+	st, err := openAppStore()
+	if err != nil {
+		log.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
 	client := cms.NewClient()
-	var openedStore *store.Store
+	app := newAppState(client, st, px)
 
-	nsgo.Run(
-		func(appScope *core.Scope) {
-			desktop.SetShutdownMode(appScope, desktop.ShutdownOnMainWindowClose)
-			nsgo.SetMainView(appScope, func(cx *core.Scope) core.Node {
-				cx.SetTheme(cinemaTheme())
-				if openedStore == nil {
-					st, err := openAppStore(cx)
-					if err != nil {
-						log.Fatalf("open store: %v", err)
-					}
-					openedStore = st
-				}
-				app := newAppState(appScope, cx, client, openedStore, px)
-				return RootView(cx, app)
-			})
-		},
-		nsgo.WindowSize(1280, 820),
-		nsgo.WindowConstraints(core.WindowConstraints{MinWidth: 920, MinHeight: 620}),
-	)
+	mygo.App.WhenReady(func() {
+		win := mygo.NewWindow(mygo.WindowOptions{
+			Title:     "zy-mygo",
+			Width:     1280,
+			Height:    820,
+			MinWidth:  920,
+			MinHeight: 620,
+			Content: ui.View(func(c *ui.Context) {
+				// Every frame, hand the app a redraw trigger that worker
+				// goroutines may call from anywhere (c.Services().Invalidate
+				// is goroutine-safe).
+				app.SetMainInvalidate(c.Services().Invalidate)
+				RootView(c, app)
+			}),
+		})
+		app.SetMainWindow(win)
+	})
 
-	if openedStore != nil {
-		_ = openedStore.Close()
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
 	}
 }
 
-func openAppStore(cx *core.Scope) (*store.Store, error) {
-	dbPath := resolveDBPath(cx)
+func openAppStore() (*store.Store, error) {
+	dbPath := resolveDBPath()
 	st, err := store.Open(dbPath)
 	if err != nil && dbPath != ":memory:" {
 		return store.Open(":memory:")
@@ -58,14 +61,7 @@ func openAppStore(cx *core.Scope) (*store.Store, error) {
 	return st, err
 }
 
-func resolveDBPath(cx *core.Scope) string {
-	if cx != nil {
-		if dataDir := cx.DataDir(); dataDir != "" {
-			if err := os.MkdirAll(dataDir, 0o755); err == nil {
-				return filepath.Join(dataDir, "data.db")
-			}
-		}
-	}
+func resolveDBPath() string {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "zy-nsgo.db"

@@ -3,224 +3,209 @@ package main
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/egoist/mygo/ui"
+	"github.com/lobehub/lobe-mygo/pkg/action"
+	"github.com/lobehub/lobe-mygo/pkg/display"
+	"github.com/lobehub/lobe-mygo/pkg/feedback"
+	"github.com/lobehub/lobe-mygo/pkg/layout"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
+	"github.com/lobehub/lobe-mygo/pkg/theme"
 
 	"zy-nsgo/internal/aria2"
 )
 
-func downloadsView(cx *core.Scope, app *AppState) core.Node {
-	colors := ui.ColorsOf(cx)
-	tints := ui.TintsOf(cx)
-
-	header := pageHeader(
-		cx,
-		"下载管理",
-		func() string {
-			return fmt.Sprintf("Aria2 任务队列 · 共 %d 项", len(app.downloadTasks.Get()))
-		},
-		core.View{
-			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-			Children: []core.Node{
-				core.Dynamic(func(cx *core.Scope) core.Node {
-					busy := app.downloadsBusy.Get()
-					text := "刷新"
-					if busy {
-						text = "刷新中..."
-					}
-					return ui.Button{
-						Text:     text,
-						Icon:     lucide.RotateCw,
-						Size:     ui.SizeSmall,
-						Variant:  ui.ButtonSecondary,
-						Disabled: func() bool { return busy },
-						OnPress:  app.refreshDownloadTasks,
-					}
-				}),
-			},
-		},
-	)
-
-	statusBadge := func(status string) ui.Badge {
-		switch status {
-		case "active":
-			return ui.Badge{Text: "下载中", Variant: ui.BadgeAccent}
-		case "waiting":
-			return ui.Badge{Text: "等待中", Variant: ui.BadgeNeutral}
-		case "paused":
-			return ui.Badge{Text: "已暂停", Variant: ui.BadgeOutline}
-		case "complete":
-			return ui.Badge{Text: "已完成", Variant: ui.BadgeUp}
-		case "error":
-			return ui.Badge{Text: "失败", Variant: ui.BadgeDown}
-		default:
-			return ui.Badge{Text: status, Variant: ui.BadgeNeutral}
+func downloadsView(c *ui.Context, app *AppState, s AppSnapshot) {
+	ui.Column(c).Grow(1).FillWidth().FillHeight().Gap(12).Children(func() {
+		// Count finished tasks for the clear-finished button.
+		finishedCount := 0
+		for _, t := range s.DownloadTasks {
+			if t.Status == "complete" || t.Status == "error" || t.Status == "removed" {
+				finishedCount++
+			}
 		}
+
+		subtitle := fmt.Sprintf("RPC: %s · 共 %d 个任务", s.Aria2RPCURL, len(s.DownloadTasks))
+		pageHeader(c, "下载管理", subtitle, func() {
+			if finishedCount > 0 {
+				clearBtn := action.Button(c, fmt.Sprintf("清理已完成 (%d)", finishedCount), action.ButtonProps{
+					Variant: action.Default,
+					Size:    theme.Small,
+				})
+				if clearBtn.Clicked() {
+					for _, t := range s.DownloadTasks {
+						if t.Status == "complete" || t.Status == "error" || t.Status == "removed" {
+							app.removeDownloadTask(t.GID)
+						}
+					}
+				}
+			}
+			refreshLabel := "刷新列表"
+			if s.DownloadsBusy {
+				refreshLabel = "刷新中..."
+			}
+			refreshBtn := action.Button(c, refreshLabel, action.ButtonProps{
+				Variant: action.Primary,
+				Size:    theme.Small,
+			})
+			if refreshBtn.Clicked() && !s.DownloadsBusy {
+				app.refreshDownloadTasks()
+			}
+		})
+
+		if s.DownloadsErr != "" {
+			feedback.Alert(c, s.DownloadsErr, feedback.AlertProps{
+				Type:    feedback.Error,
+				Variant: feedback.Soft,
+			}).FillWidth()
+		}
+
+		if len(s.DownloadTasks) == 0 {
+			emptyState(c, lucide.Download(), "暂无下载任务", "在播放页点击「下载当前集」或「批量下载」即可推送至 Aria2", func() {
+				btn := action.Button(c, "立即刷新", action.ButtonProps{
+					Variant: action.Default,
+					Size:    theme.Middle,
+				})
+				if btn.Clicked() {
+					app.refreshDownloadTasks()
+				}
+			})
+			return
+		}
+
+		layout.ScrollArea(c, layout.ScrollAreaProps{
+			Direction: layout.Vertical,
+		}, func() {
+			ui.Column(c).FillWidth().Gap(10).Padding(4).Children(func() {
+				for _, task := range s.DownloadTasks {
+					t := task
+					downloadTaskCard(c, app, t)
+				}
+			})
+		}).Grow(1).FillWidth()
+	})
+}
+
+func downloadTaskCard(c *ui.Context, app *AppState, t aria2.Task) {
+	tok := theme.TokensOf(c)
+	pct := float32(t.Progress() * 100)
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
 	}
 
-	body := core.View{
-		Style: core.Style{
-			Width:      core.Pct(100),
-			MaxWidth:   core.Pt(860),
-			AutoMargin: core.SidesHorizontal,
-			Gap:        12,
-		},
-		Children: []core.Node{
-			core.Show{
-				When: func() bool { return app.downloadsErr.Get() != "" },
-				Then: func(cx *core.Scope) core.Node {
-					return core.View{
-						Style: core.Style{
-							Direction:    core.Row,
-							AlignItems:   core.AlignCenter,
-							Gap:          8,
-							Padding:      core.Symmetric(10, 14),
-							CornerRadius: 10,
-						},
-						StyleFunc: func() core.Style { return core.Style{Background: tints.Danger()} },
-						Children: []core.Node{
-							ui.Icon(lucide.Info, 15, colors.Danger),
-							ui.Textf(app.downloadsErr.Get, 12.5, ui.Medium, colors.Danger),
-						},
-					}
-				},
-			},
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				tasks := app.downloadTasks.Get()
-				if len(tasks) == 0 {
-					return core.View{
-						Style: core.Style{
-							Padding:      core.Symmetric(48, 24),
-							AlignItems:   core.AlignCenter,
-							CornerRadius: 12,
-							BorderWidth:  1,
-							Gap:          10,
-						},
-						StyleFunc: func() core.Style {
-							return core.Style{Background: colors.Surface(), BorderColor: colors.Line()}
-						},
-						Children: []core.Node{
-							ui.Icon(lucide.Download, 28, colors.Faint),
-							ui.Text("暂无 Aria2 下载任务", 14.5, ui.Semibold, colors.Text),
-							ui.Text("在播放页点击「下载」或「下载全集」即可将剧集推送至 Aria2。", 12.5, ui.Regular, colors.Muted),
-						},
-					}
-				}
-
-				rows := make([]core.Node, 0, len(tasks))
-				for _, t := range tasks {
-					task := t
-					pct := task.Progress()
-					meta := fmt.Sprintf("%.1f%% · %s / %s", pct, aria2.FormatBytes(task.CompletedLength), aria2.FormatBytes(task.TotalLength))
-					if task.DownloadSpeed > 0 {
-						meta += " · " + aria2.FormatBytes(task.DownloadSpeed) + "/s"
-					}
-					if task.ErrorMessage != "" {
-						meta += " · " + task.ErrorMessage
-					}
-
-					var actions []core.Node
-					if task.Status == "active" || task.Status == "waiting" {
-						actions = append(actions, ui.IconButton{
-							Icon:    lucide.Pause,
-							Label:   "暂停任务",
-							Size:    28,
-							OnPress: func() { app.pauseDownloadTask(task.GID) },
-						})
-					} else if task.Status == "paused" {
-						actions = append(actions, ui.IconButton{
-							Icon:    lucide.Play,
-							Label:   "恢复任务",
-							Size:    28,
-							OnPress: func() { app.unpauseDownloadTask(task.GID) },
-						})
-					}
-					actions = append(actions, ui.IconButton{
-						Icon:    lucide.Trash,
-						Label:   "移除任务",
-						Size:    28,
-						OnPress: func() { app.removeDownloadTask(task.GID) },
-					})
-
-					rows = append(rows, core.View{
-						Style: core.Style{
-							Padding:      core.Symmetric(12, 14),
-							CornerRadius: 10,
-							BorderWidth:  1,
-							Gap:          8,
-						},
-						StyleFunc: func() core.Style {
-							return core.Style{Background: colors.Surface(), BorderColor: colors.Line()}
-						},
-						Children: []core.Node{
-							core.View{
-								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
-								Children: []core.Node{
-									core.View{
-										Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
-										Children: []core.Node{
-											core.View{
-												Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-												Children: []core.Node{
-													core.Text{
-														Content:   task.FileName,
-														MaxLines:  1,
-														Style:     core.Style{FontSize: 13.5, FontWeight: ui.Semibold, FlexShrink: 1},
-														StyleFunc: ui.Colored(colors.Text),
-													},
-													statusBadge(task.Status),
-												},
-											},
-											ui.Text(meta, 11.5, ui.Regular, colors.Muted),
-										},
-									},
-									core.View{
-										Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: 0},
-										Children: actions,
-									},
-								},
-							},
-							// Progress bar
-							core.View{
-								Style: core.Style{
-									Width:        core.Pct(100),
-									Height:       core.Pt(4),
-									CornerRadius: 999,
-								},
-								StyleFunc: ui.Filled(colors.Inset),
-								Children: []core.Node{
-									core.View{
-										Style: core.Style{
-											Width:        core.Pct(float32(pct)),
-											Height:       core.Pt(4),
-											CornerRadius: 999,
-										},
-										StyleFunc: ui.Filled(colors.Accent),
-									},
-								},
-							},
-						},
-					})
-				}
-
-				return core.View{
-					Style:    core.Style{Gap: 10},
-					Children: rows,
-				}
-			}),
-		},
+	statusLabel, tagColor, progStatus := downloadStatusMeta(t.Status)
+	title := t.FileName
+	if title == "" {
+		title = t.GID
 	}
 
-	return core.View{
-		Style: ui.FillRest,
-		Children: []core.Node{
-			header,
-			ui.ScrollView{
-				Style:        ui.FillRest,
-				ContentStyle: core.Style{Padding: core.Edges{Top: 4, Left: 24, Right: 24, Bottom: 32}},
-				Children:     []core.Node{body},
-			},
-		},
+	layout.Block(c, layout.BlockProps{
+		Variant: layout.BlockOutlined,
+	}).FillWidth().Padding(14).Radius(tok.BorderRadiusLG).Children(func() {
+		ui.Column(c).FillWidth().Gap(10).Children(func() {
+			// Header row: filename + status tag + action icons
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Grow(1).Gap(8).AlignItems(ui.Center).Children(func() {
+					display.Text(c, title, display.TextProps{
+						Strong:   true,
+						FontSize: 14,
+						Rows:     1,
+					}).Grow(1)
+					display.Tag(c, statusLabel, display.TagProps{
+						Variant: display.TagFilled,
+						Color:   tagColor,
+						Size:    theme.Small,
+					})
+				})
+
+				var items []action.ActionGroupItem
+				switch t.Status {
+				case "active", "waiting":
+					items = append(items, action.ActionGroupItem{
+						Key:   "pause",
+						Icon:  lucide.Pause(),
+						Label: "暂停",
+					})
+				case "paused":
+					items = append(items, action.ActionGroupItem{
+						Key:   "resume",
+						Icon:  lucide.Play(),
+						Label: "继续",
+					})
+				}
+				items = append(items, action.ActionGroupItem{
+					Key:    "remove",
+					Icon:   lucide.Trash2(),
+					Label:  "删除",
+					Danger: true,
+				})
+
+				clicked := action.ActionIconGroup(c, action.ActionIconGroupProps{
+					Items:   items,
+					Variant: action.GroupOutlined,
+					Size:    theme.Small,
+				})
+				switch clicked {
+				case "pause":
+					app.pauseDownloadTask(t.GID)
+				case "resume":
+					app.unpauseDownloadTask(t.GID)
+				case "remove":
+					app.removeDownloadTask(t.GID)
+				}
+			})
+
+			// Progress bar
+			feedback.Progress(c, pct, feedback.ProgressProps{
+				Type:     feedback.ProgressLine,
+				Variant:  feedback.ProgressBar,
+				Status:   progStatus,
+				Size:     theme.Small,
+				ShowInfo: true,
+			}).FillWidth()
+
+			// Metadata footer
+			ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {
+				sizeInfo := fmt.Sprintf("%s / %s", aria2.FormatBytes(t.CompletedLength), aria2.FormatBytes(t.TotalLength))
+				display.Text(c, sizeInfo, display.TextProps{
+					Type:     display.TextSecondary,
+					FontSize: 12,
+				})
+				if t.DownloadSpeed > 0 {
+					display.Text(c, aria2.FormatBytes(t.DownloadSpeed)+"/s", display.TextProps{
+						Type:     display.TextSuccess,
+						FontSize: 12,
+					})
+				}
+				if t.ErrorMessage != "" {
+					display.Text(c, "错误: "+t.ErrorMessage, display.TextProps{
+						Type:     display.TextDanger,
+						FontSize: 12,
+						Rows:     1,
+					}).Grow(1)
+				}
+			})
+		})
+	})
+}
+
+func downloadStatusMeta(status string) (string, display.TagColor, feedback.ProgressStatus) {
+	switch status {
+	case "active":
+		return "下载中", display.TagProcessing, feedback.ProgressActive
+	case "waiting":
+		return "等待中", display.TagInfo, feedback.ProgressNormal
+	case "paused":
+		return "已暂停", display.TagWarning, feedback.ProgressNormal
+	case "complete":
+		return "已完成", display.TagSuccess, feedback.ProgressSuccess
+	case "error":
+		return "失败", display.TagError, feedback.ProgressException
+	case "removed":
+		return "已移除", display.TagGray, feedback.ProgressNormal
+	default:
+		return status, display.TagGray, feedback.ProgressNormal
 	}
 }

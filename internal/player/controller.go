@@ -5,9 +5,11 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/core"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/video"
 
 	"zy-nsgo/internal/proxy"
 	"zy-nsgo/internal/store"
@@ -26,31 +28,61 @@ type PlayRequest struct {
 	UseProxy    bool
 }
 
-// Controller manages NSGo core.Video playback state, resume-seeking, and progress persistence.
+// StateSnapshot is a read-only view of playback state, safe to hand to the UI layer.
+type StateSnapshot struct {
+	Source       string
+	Paused       bool
+	Muted        bool
+	Volume       float32
+	Rate         float32
+	Position     time.Duration
+	Duration     time.Duration
+	Buffering    bool
+	Error        string
+	SkipIntroSec int
+	SkipOutroSec int
+	Ready        bool
+	HasPlayer    bool
+}
+
+// Controller manages a mygo *ui.VideoPlayer: playback state, resume-seeking,
+// intro/outro skipping, auto-advance, and progress persistence.
+//
+// It is safe for concurrent use: the UI thread calls SyncFrame/Player/Snapshot
+// every frame while worker goroutines may call Play/Stop and the setters.
+// The underlying *ui.VideoPlayer is created through an injectable opener so
+// tests can run without a media framework.
 type Controller struct {
-	Ref       *core.Ref
-	Source    *core.Signal[string]
-	Paused    *core.Signal[bool]
-	Muted     *core.Signal[bool]
-	Volume    *core.Signal[float32]
-	Rate      *core.Signal[float32]
-	Position  *core.Signal[time.Duration]
-	Duration  *core.Signal[time.Duration]
-	Buffering    *core.Signal[bool]
-	Error        *core.Signal[string]
-	SkipIntroSec *core.Signal[int]
-	SkipOutroSec *core.Signal[int]
+	mu     sync.Mutex
+	playMu sync.Mutex // serializes Play calls so only one player is open at a time
+
+	opener func(rawURL string) (*ui.VideoPlayer, error)
+	player *ui.VideoPlayer
+
+	source       string
+	paused       bool
+	muted        bool
+	volume       float32
+	rate         float32
+	position     time.Duration
+	duration     time.Duration
+	buffering    bool
+	errMsg       string
+	skipIntroSec int
+	skipOutroSec int
 
 	store        *store.Store
 	proxy        *proxy.Server
 	current      PlayRequest
 	pendingSeek  time.Duration
+	seekApplied  bool
 	lastSaved    time.Time
 	outroSkipped bool
+	endedHandled bool
 	OnEpisodeEnd func()
+	Invalidate   func() // optional redraw trigger, called after state changes
 }
 
-// NewController constructs a reactive playback controller bound to cx, store, and optional proxy.
 const (
 	settingPlayerVolume = "player_volume"
 	settingPlayerMuted  = "player_muted"
@@ -84,7 +116,13 @@ func parseNonNegativeInt(raw string) int {
 	return v
 }
 
-func NewController(cx *core.Scope, st *store.Store, px *proxy.Server) *Controller {
+// NewController constructs a playback controller bound to the store and an
+// optional local proxy server. opener opens the resolved play URL into a
+// *ui.VideoPlayer; pass nil to use video.OpenURL (the system media framework).
+func NewController(st *store.Store, px *proxy.Server, opener func(string) (*ui.VideoPlayer, error)) *Controller {
+	if opener == nil {
+		opener = video.OpenURL
+	}
 	vol := float32(1.0)
 	muted := false
 	skipIntro := 0
@@ -104,18 +142,12 @@ func NewController(cx *core.Scope, st *store.Store, px *proxy.Server) *Controlle
 		}
 	}
 	return &Controller{
-		Ref:          &core.Ref{},
-		Source:       core.NewSignal(cx, ""),
-		Paused:       core.NewSignal(cx, false),
-		Muted:        core.NewSignal(cx, muted),
-		Volume:       core.NewSignal[float32](cx, vol),
-		Rate:         core.NewSignal[float32](cx, 1.0),
-		Position:     core.NewSignal(cx, time.Duration(0)),
-		Duration:     core.NewSignal(cx, time.Duration(0)),
-		Buffering:    core.NewSignal(cx, false),
-		Error:        core.NewSignal(cx, ""),
-		SkipIntroSec: core.NewSignal(cx, skipIntro),
-		SkipOutroSec: core.NewSignal(cx, skipOutro),
+		opener:       opener,
+		volume:       vol,
+		muted:        muted,
+		rate:         1.0,
+		skipIntroSec: skipIntro,
+		skipOutroSec: skipOutro,
 		store:        st,
 		proxy:        px,
 	}
@@ -157,28 +189,71 @@ func computeResumePosition(rec *store.HistoryRecord, episodeURL string) time.Dur
 }
 
 // Play loads a new episode URL, restores any saved resume position, and starts playback.
-func (c *Controller) Play(req PlayRequest) {
+// It returns an error when the media framework refuses to open the source.
+func (c *Controller) Play(req PlayRequest) error {
+	c.playMu.Lock()
+	defer c.playMu.Unlock()
+
+	c.mu.Lock()
+	if c.player != nil {
+		c.player.Close()
+		c.player = nil
+	}
 	c.current = req
 	c.pendingSeek = 0
+	c.seekApplied = false
 	c.outroSkipped = false
+	c.endedHandled = false
 	c.lastSaved = time.Time{}
-	c.Error.Set("")
-	c.Position.Set(0)
-	c.Duration.Set(0)
+	c.errMsg = ""
+	c.position = 0
+	c.duration = 0
+	c.buffering = false
 
 	if c.store != nil && req.SiteKey != "" && req.VodID != "" {
 		if rec, err := c.store.GetProgress(req.SiteKey, req.VodID); err == nil {
 			c.pendingSeek = computeResumePosition(rec, req.URL)
 		}
 	}
-	if c.pendingSeek == 0 {
-		if intro := c.SkipIntroSec.GetUntracked(); intro > 0 {
-			c.pendingSeek = time.Duration(intro) * time.Second
-		}
+	if c.pendingSeek == 0 && c.skipIntroSec > 0 {
+		c.pendingSeek = time.Duration(c.skipIntroSec) * time.Second
+	}
+	target := ResolvePlayURL(req, c.proxy)
+	opener := c.opener
+	c.mu.Unlock()
+
+	p, err := opener(target)
+	if err != nil {
+		c.mu.Lock()
+		c.source = target
+		c.paused = true
+		c.errMsg = "打开播放源失败: " + err.Error()
+		c.mu.Unlock()
+		c.invalidate()
+		return err
 	}
 
-	c.Paused.Set(false)
-	c.Source.Set(ResolvePlayURL(req, c.proxy))
+	c.mu.Lock()
+	c.player = p
+	c.source = target
+	c.paused = false
+	c.applyStateLocked(p)
+	c.mu.Unlock()
+	c.invalidate()
+	return nil
+}
+
+// applyStateLocked pushes the controller's volume/mute/rate/pause state onto
+// a freshly opened player. Caller must hold c.mu.
+func (c *Controller) applyStateLocked(p *ui.VideoPlayer) {
+	p.SetVolume(float64(c.volume))
+	p.SetMuted(c.muted)
+	if c.rate > 0 {
+		p.SetRate(float64(c.rate))
+	}
+	if c.paused {
+		p.Pause()
+	}
 }
 
 // SetSkipIntro updates and persists the intro skip duration in seconds.
@@ -186,10 +261,13 @@ func (c *Controller) SetSkipIntro(sec int) {
 	if sec < 0 {
 		sec = 0
 	}
-	c.SkipIntroSec.Set(sec)
+	c.mu.Lock()
+	c.skipIntroSec = sec
+	c.mu.Unlock()
 	if c.store != nil {
 		_ = c.store.SetSetting(settingSkipIntroSec, strconv.Itoa(sec))
 	}
+	c.invalidate()
 }
 
 // SetSkipOutro updates and persists the outro skip duration in seconds.
@@ -197,15 +275,46 @@ func (c *Controller) SetSkipOutro(sec int) {
 	if sec < 0 {
 		sec = 0
 	}
-	c.SkipOutroSec.Set(sec)
+	c.mu.Lock()
+	c.skipOutroSec = sec
+	c.mu.Unlock()
 	if c.store != nil {
 		_ = c.store.SetSetting(settingSkipOutroSec, strconv.Itoa(sec))
 	}
+	c.invalidate()
 }
 
 // TogglePause toggles playback pause state.
 func (c *Controller) TogglePause() {
-	c.Paused.Update(func(p bool) bool { return !p })
+	c.mu.Lock()
+	c.paused = !c.paused
+	paused := c.paused
+	p := c.player
+	c.mu.Unlock()
+	if p != nil {
+		if paused {
+			p.Pause()
+		} else {
+			p.Play()
+		}
+	}
+	c.invalidate()
+}
+
+// SetPaused explicitly sets playback pause state.
+func (c *Controller) SetPaused(paused bool) {
+	c.mu.Lock()
+	c.paused = paused
+	p := c.player
+	c.mu.Unlock()
+	if p != nil {
+		if paused {
+			p.Pause()
+		} else {
+			p.Play()
+		}
+	}
+	c.invalidate()
 }
 
 // SetRate updates playback speed (e.g. 1.0, 1.5, 2.0).
@@ -213,17 +322,22 @@ func (c *Controller) SetRate(rate float32) {
 	if rate <= 0 {
 		rate = 1.0
 	}
-	c.Rate.Set(rate)
+	c.mu.Lock()
+	c.rate = rate
+	p := c.player
+	c.mu.Unlock()
+	if p != nil {
+		p.SetRate(float64(rate))
+	}
+	c.invalidate()
 }
 
 // SetVolume updates playback volume (0..1) and persists it across videos and sessions.
-// Since core.Video treats Volume=0 as full volume, 0% is represented via Muted=true.
+// A non-positive volume is represented via Muted=true because some backends
+// treat Volume=0 as full volume.
 func (c *Controller) SetVolume(vol float32) {
 	if vol <= 0 {
-		c.Muted.Set(true)
-		if c.store != nil {
-			_ = c.store.SetSetting(settingPlayerMuted, "true")
-		}
+		c.SetMuted(true)
 		return
 	}
 	if vol > 1.0 {
@@ -232,43 +346,85 @@ func (c *Controller) SetVolume(vol float32) {
 	if vol < 0.01 {
 		vol = 0.01
 	}
-	c.Volume.Set(vol)
-	c.Muted.Set(false)
+	c.mu.Lock()
+	c.volume = vol
+	c.muted = false
+	p := c.player
+	c.mu.Unlock()
+	if p != nil {
+		p.SetVolume(float64(vol))
+		p.SetMuted(false)
+	}
 	if c.store != nil {
 		_ = c.store.SetSetting(settingPlayerVolume, fmt.Sprintf("%.2f", vol))
 		_ = c.store.SetSetting(settingPlayerMuted, "false")
 	}
+	c.invalidate()
 }
 
-// ToggleMute toggles audio mute state and persists it.
-func (c *Controller) ToggleMute() {
-	next := !c.Muted.GetUntracked()
-	c.Muted.Set(next)
+// SetMuted sets audio mute state and persists it.
+func (c *Controller) SetMuted(m bool) {
+	c.mu.Lock()
+	c.muted = m
+	p := c.player
+	c.mu.Unlock()
+	if p != nil {
+		p.SetMuted(m)
+	}
 	if c.store != nil {
 		val := "false"
-		if next {
+		if m {
 			val = "true"
 		}
 		_ = c.store.SetSetting(settingPlayerMuted, val)
 	}
+	c.invalidate()
+}
+
+// ToggleMute toggles audio mute state and persists it.
+func (c *Controller) ToggleMute() {
+	c.mu.Lock()
+	c.muted = !c.muted
+	m := c.muted
+	p := c.player
+	c.mu.Unlock()
+	if p != nil {
+		p.SetMuted(m)
+	}
+	if c.store != nil {
+		val := "false"
+		if m {
+			val = "true"
+		}
+		_ = c.store.SetSetting(settingPlayerMuted, val)
+	}
+	c.invalidate()
 }
 
 // AdjustVolume changes volume by delta (e.g. +0.1 / -0.1) and persists it.
 func (c *Controller) AdjustVolume(delta float32) {
-	cur := c.Volume.GetUntracked()
-	if c.Muted.GetUntracked() {
+	c.mu.Lock()
+	cur := c.volume
+	if c.muted {
 		cur = 0
 	}
+	c.mu.Unlock()
 	c.SetVolume(cur + delta)
 }
 
-// Seek jumps the underlying native video player to position.
+// Seek jumps the underlying player to position.
 func (c *Controller) Seek(position time.Duration) {
 	if position < 0 {
 		position = 0
 	}
-	c.Ref.Seek(position)
-	c.Position.Set(position)
+	c.mu.Lock()
+	c.position = position
+	p := c.player
+	c.mu.Unlock()
+	if p != nil {
+		p.Seek(position)
+	}
+	c.invalidate()
 }
 
 func clampSeekTarget(cur, dur, delta time.Duration) time.Duration {
@@ -282,80 +438,168 @@ func clampSeekTarget(cur, dur, delta time.Duration) time.Duration {
 	return target
 }
 
-// SeekBy jumps relative to the current playback position (e.g. +10s / -10s).
-func (c *Controller) SeekBy(delta time.Duration) {
-	target := clampSeekTarget(c.Position.GetUntracked(), c.Duration.GetUntracked(), delta)
-	c.Seek(target)
+// SeekRelative jumps relative to the current playback position (e.g. +10s / -10s).
+func (c *Controller) SeekRelative(delta time.Duration) {
+	c.mu.Lock()
+	cur, dur := c.position, c.duration
+	c.mu.Unlock()
+	c.Seek(clampSeekTarget(cur, dur, delta))
 }
 
-// View renders the underlying NSGo core.Video node with native controls and callbacks wired.
-func (c *Controller) View(cx *core.Scope) core.Node {
-	return core.Video{
-		Ref:              c.Ref,
-		ResizeMode:       core.Contain,
-		Style:            core.Style{Width: core.Pct(100), Height: core.Pct(100), FlexGrow: 1},
-		SourceFunc:       c.Source.Get,
-		PausedFunc:       c.Paused.Get,
-		MutedFunc:        c.Muted.Get,
-		VolumeFunc:       c.Volume.Get,
-		RateFunc:         c.Rate.Get,
-		Controls:         true,
-		ProgressInterval: time.Second,
-		OnLoad: func(info core.VideoInfo) {
-			c.Duration.Set(info.Duration)
-			if c.pendingSeek > 0 {
-				seekTo := c.pendingSeek
-				c.pendingSeek = 0
-				c.Ref.Seek(seekTo)
+// SetError records a playback-related error message (e.g. a failed detail
+// load) for the UI to display, and requests a redraw.
+func (c *Controller) SetError(msg string) {
+	c.mu.Lock()
+	c.errMsg = msg
+	c.mu.Unlock()
+	c.invalidate()
+}
+
+// SyncFrame is called by the UI every rendered frame. It pulls Position,
+// Duration, Buffering, Ready, Ended and Err from the underlying player,
+// applies pending resume/intro seeks once ready, triggers outro skip and
+// episode-end callbacks, and persists progress at most every 5 seconds.
+func (c *Controller) SyncFrame() {
+	c.mu.Lock()
+	p := c.player
+	c.mu.Unlock()
+	if p == nil {
+		return
+	}
+
+	pos := p.Position()
+	dur := p.Duration()
+	buf := p.Buffering()
+	ready := p.Ready()
+	ended := p.Ended()
+	perr := p.Err()
+
+	c.mu.Lock()
+	c.position = pos
+	if dur > 0 {
+		c.duration = dur
+	}
+	c.buffering = buf
+	if perr != nil {
+		c.errMsg = perr.Error()
+	}
+
+	// Apply the resume/intro seek once the player is ready.
+	if !c.seekApplied && c.pendingSeek > 0 && ready && dur > 0 {
+		seekTo := c.pendingSeek
+		c.pendingSeek = 0
+		c.seekApplied = true
+		c.position = seekTo
+		p.Seek(seekTo)
+	}
+
+	// Episode ended (player reports Ended).
+	if perr == nil && !c.endedHandled && ended && dur > 0 {
+		c.endedHandled = true
+		c.persistProgressLocked(dur, dur)
+		cb := c.OnEpisodeEnd
+		c.mu.Unlock()
+		if cb != nil {
+			cb()
+		}
+		return
+	}
+
+	// Outro skip: enter the last SkipOutroSec seconds of the episode.
+	if perr == nil && dur > 0 && pos > 0 && !c.outroSkipped && c.skipOutroSec > 0 {
+		outroDur := time.Duration(c.skipOutroSec) * time.Second
+		if dur > outroDur+5*time.Second && dur-pos <= outroDur {
+			c.outroSkipped = true
+			c.persistProgressLocked(dur, dur)
+			cb := c.OnEpisodeEnd
+			c.mu.Unlock()
+			if cb != nil {
+				cb()
 			}
-		},
-		OnProgress: func(pos, dur time.Duration) {
-			c.Position.Set(pos)
-			if dur > 0 {
-				c.Duration.Set(dur)
-			}
-			if time.Since(c.lastSaved) >= 5*time.Second {
-				c.persistProgress(pos, dur)
-			}
-			if !c.outroSkipped && dur > 0 && pos > 0 {
-				if outro := c.SkipOutroSec.GetUntracked(); outro > 0 {
-					outroDur := time.Duration(outro) * time.Second
-					if dur > outroDur+5*time.Second && dur-pos <= outroDur {
-						c.outroSkipped = true
-						c.persistProgress(dur, dur)
-						if c.OnEpisodeEnd != nil {
-							c.OnEpisodeEnd()
-						}
-					}
-				}
-			}
-		},
-		OnPause: func(reason core.VideoPauseReason) {
-			c.Paused.Set(true)
-			c.persistProgress(c.Position.GetUntracked(), c.Duration.GetUntracked())
-		},
-		OnPlay: func() {
-			c.Paused.Set(false)
-		},
-		OnBuffer: func(b bool) {
-			c.Buffering.Set(b)
-		},
-		OnEnd: func() {
-			c.persistProgress(c.Duration.GetUntracked(), c.Duration.GetUntracked())
-			if c.OnEpisodeEnd != nil {
-				c.OnEpisodeEnd()
-			}
-		},
-		OnError: func(err error) {
-			if err != nil {
-				c.Error.Set(err.Error())
-			}
-		},
+			return
+		}
+	}
+
+	if time.Since(c.lastSaved) >= 5*time.Second {
+		c.persistProgressLocked(pos, dur)
+	}
+	c.mu.Unlock()
+}
+
+// Snapshot returns a read-only copy of the playback state for UI rendering.
+func (c *Controller) Snapshot() StateSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return StateSnapshot{
+		Source:       c.source,
+		Paused:       c.paused,
+		Muted:        c.muted,
+		Volume:       c.volume,
+		Rate:         c.rate,
+		Position:     c.position,
+		Duration:     c.duration,
+		Buffering:    c.buffering,
+		Error:        c.errMsg,
+		SkipIntroSec: c.skipIntroSec,
+		SkipOutroSec: c.skipOutroSec,
+		Ready:        c.player != nil && c.player.Ready(),
+		HasPlayer:    c.player != nil,
 	}
 }
 
-func (c *Controller) persistProgress(pos, dur time.Duration) {
+// Player returns the underlying *ui.VideoPlayer for ui.Video(c, p) rendering,
+// or nil when no source is open.
+func (c *Controller) Player() *ui.VideoPlayer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.player
+}
+
+// Stop pauses playback and persists the current progress, keeping the player
+// resource alive (used when leaving the detail view temporarily).
+func (c *Controller) Stop() {
+	c.mu.Lock()
+	p := c.player
+	c.paused = true
+	c.persistProgressLocked(c.position, c.duration)
+	c.mu.Unlock()
+	if p != nil {
+		p.Pause()
+	}
+	c.invalidate()
+}
+
+// Close stops playback, releases the player resource, and clears the state.
+func (c *Controller) Close() {
+	c.playMu.Lock()
+	defer c.playMu.Unlock()
+	c.mu.Lock()
+	p := c.player
+	c.player = nil
+	if p != nil {
+		c.persistProgressLocked(c.position, c.duration)
+	}
+	c.source = ""
+	c.paused = true
+	c.position = 0
+	c.duration = 0
+	c.buffering = false
+	c.errMsg = ""
+	c.pendingSeek = 0
+	c.seekApplied = false
+	c.current = PlayRequest{}
+	c.mu.Unlock()
+	if p != nil {
+		p.Close()
+	}
+	c.invalidate()
+}
+
+func (c *Controller) persistProgressLocked(pos, dur time.Duration) {
 	if c.store == nil || c.current.SiteKey == "" || c.current.VodID == "" {
+		return
+	}
+	if pos.Milliseconds() <= 0 {
 		return
 	}
 	c.lastSaved = time.Now()
@@ -371,4 +615,10 @@ func (c *Controller) persistProgress(pos, dur time.Duration) {
 		DurationMS:  dur.Milliseconds(),
 		UpdatedAt:   time.Now().UnixMilli(),
 	})
+}
+
+func (c *Controller) invalidate() {
+	if c.Invalidate != nil {
+		c.Invalidate()
+	}
 }
